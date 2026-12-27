@@ -1,0 +1,52 @@
+name: Morning development briefing
+
+# 공개 아카이브 저장소이므로 스케줄(cron) 자동 실행을 비활성화하고 수동 실행(workflow_dispatch)만 유지합니다.
+on:
+  workflow_dispatch:
+    inputs:
+      send:
+        description: 'Enable real Slack DMs (false = preview only)'
+        type: boolean
+        default: false
+      schedule_for_nine:
+        description: 'With send=true, queue the upcoming weekday 09:00 KST DMs instead of sending now'
+        type: boolean
+        default: false
+      recipient:
+        description: 'Optional exact WBS name, empty = all five'
+        type: string
+        default: ''
+
+permissions:
+  contents: write # delivery ledger on a separate branch; no issue/comment notifications
+
+concurrency:
+  group: morning-development-briefing
+  cancel-in-progress: false
+
+jobs:
+  brief:
+    if: github.event_name == 'workflow_dispatch' || vars.MORNING_SLACK_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify notification logic
+        run: node --test scripts/notifications/briefing.test.mjs
+      - name: Collect sources and prepare or send briefings
+        env:
+          GH_READ_TOKEN: ${{ secrets.MORNING_GH_READ_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          SLACK_BOT_TOKEN: ${{ secrets.MORNING_SLACK_BOT_TOKEN }}
+          SLACK_RECIPIENTS_JSON: ${{ secrets.MORNING_SLACK_RECIPIENTS }}
+          SEND_MESSAGES: ${{ github.event_name == 'schedule' || inputs.send }}
+          SCHEDULE_FOR_NINE: ${{ github.event_name == 'schedule' || inputs.schedule_for_nine }}
+          ONLY_RECIPIENT: ${{ inputs.recipient }}
+        run: node scripts/notifications/briefing.mjs

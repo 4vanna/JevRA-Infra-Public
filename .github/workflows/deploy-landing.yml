@@ -1,0 +1,193 @@
+name: Deploy landing
+
+# 공개 아카이브 저장소이므로 main 푸시 자동 배포를 비활성화하고 수동 실행(workflow_dispatch)으로 전환했습니다.
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-landing
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'ap-northeast-2' }}
+  EKS_CLUSTER: ${{ vars.EKS_CLUSTER }}
+  K8S_NAMESPACE: ${{ vars.K8S_NAMESPACE }}
+  ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+  SERVICE_NAME: landing
+  DEPLOYMENT_NAME: landing
+  CONTAINER_NAME: landing
+  CLIENT_RELEASE_REPO: 4vanna/JevRA-Client
+  CLIENT_RELEASE_TAG: v1.0.0
+
+jobs:
+  deploy:
+    runs-on:
+      group: ${{ vars.DEPLOY_RUNNER_GROUP || 'self-hosted' }}
+      labels: macOS
+    timeout-minutes: 20
+
+    steps:
+      - name: Require main branch for AWS OIDC
+        if: github.ref_name != 'main'
+        run: |
+          echo "AWS OIDC deployment role requires the main branch (got: ${GITHUB_REF_NAME})." >&2
+          exit 1
+
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure job environment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+
+          # macOS runner 의 키체인(credsStore)에 ECR 로그인 정보를 저장하지 않도록
+          # job 전용 DOCKER_CONFIG 를 쓴다. (키체인 저장 시 "User interaction is not allowed")
+          DOCKER_ENDPOINT="$(docker context inspect \
+            --format '{{.Endpoints.docker.Host}}')"
+
+          DOCKER_CONFIG_DIR="$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX")"
+          chmod 700 "$DOCKER_CONFIG_DIR"
+
+          printf '{"auths":{"placeholder.invalid":{}}}\n' \
+            > "$DOCKER_CONFIG_DIR/config.json"
+
+          chmod 600 "$DOCKER_CONFIG_DIR/config.json"
+
+          # 임시 DOCKER_CONFIG 에서도 buildx 플러그인을 찾도록 연결한다.
+          # 없으면 legacy builder 로 빌드되어 --platform linux/amd64 빌드가 실패한다.
+          if [[ -d "$HOME/.docker/cli-plugins" ]]; then
+            ln -s "$HOME/.docker/cli-plugins" "$DOCKER_CONFIG_DIR/cli-plugins"
+          fi
+
+          echo "DOCKER_CONFIG=$DOCKER_CONFIG_DIR" >> "$GITHUB_ENV"
+          echo "DOCKER_HOST=$DOCKER_ENDPOINT" >> "$GITHUB_ENV"
+          echo "DOCKER_CONTEXT=" >> "$GITHUB_ENV"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-landing-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        shell: bash
+        env:
+          ECR_REGISTRY: ${{ vars.ECR_REGISTRY }}
+        run: |
+          set -euo pipefail
+
+          REGISTRY="${ECR_REGISTRY:?Set repository variable ECR_REGISTRY}"
+
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | docker login \
+                --username AWS \
+                --password-stdin "$REGISTRY"
+
+          echo "registry=$REGISTRY" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch desktop release installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.MORNING_GH_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+          CACHE_DIR="$HOME/.cache/jevra-landing-downloads/$CLIENT_RELEASE_TAG"
+          mkdir -p "$CACHE_DIR" landing/downloads
+
+          ASSETS=(
+            "JevRA-1.0.0-mac-arm64.dmg:32481d933b38541247323450685378eccee717f8762dfc14df2e0530e1b5131a"
+            "JevRA-1.0.0-mac-x64.dmg:4472c32780b1320a56e6543d334f8030db5beb61b171d3004f71ba34bdf0fe83"
+            "JevRA-1.0.0-win-x64.exe:a8018b37eb802fc719a575ce6fd304c46d0fc387cb7eb15a3ade71d34015b827"
+          )
+
+          verify_sha256() {
+            local file="$1"
+            local expected="$2"
+            [[ -f "$file" ]] || return 1
+            local actual
+            actual="$(shasum -a 256 "$file" | awk '{print $1}')"
+            [[ "$actual" == "$expected" ]]
+          }
+
+          for entry in "${ASSETS[@]}"; do
+            file="${entry%%:*}"
+            expected="${entry#*:}"
+            cached="$CACHE_DIR/$file"
+
+            if verify_sha256 "$cached" "$expected"; then
+              echo "Cache hit (verified): $file"
+            else
+              echo "Downloading $file from $CLIENT_RELEASE_REPO@$CLIENT_RELEASE_TAG..."
+              gh release download "$CLIENT_RELEASE_TAG" \
+                --repo "$CLIENT_RELEASE_REPO" \
+                --pattern "$file" \
+                --dir "$CACHE_DIR" \
+                --clobber
+              if ! verify_sha256 "$cached" "$expected"; then
+                echo "SHA-256 mismatch for $file" >&2
+                rm -f "$cached"
+                exit 1
+              fi
+              echo "Downloaded and verified: $file"
+            fi
+
+            cp -p "$cached" "landing/downloads/$file"
+          done
+
+          ls -lh landing/downloads
+
+      - name: Build and push image
+        env:
+          ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
+          IMAGE_TAG: landing-${{ github.sha }}
+          VITE_DMG_ARM64_URL: ${{ vars.VITE_DMG_ARM64_URL }}
+          VITE_DMG_X64_URL: ${{ vars.VITE_DMG_X64_URL }}
+          VITE_WIN_X64_URL: ${{ vars.VITE_WIN_X64_URL }}
+        run: |
+          set -euo pipefail
+          IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker buildx version
+          docker build \
+            --platform linux/amd64 \
+            --build-arg "VITE_DMG_ARM64_URL=${VITE_DMG_ARM64_URL:-}" \
+            --build-arg "VITE_DMG_X64_URL=${VITE_DMG_X64_URL:-}" \
+            --build-arg "VITE_WIN_X64_URL=${VITE_WIN_X64_URL:-}" \
+            --tag "$IMAGE" \
+            landing
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Deploy image to EKS
+        run: |
+          set -euo pipefail
+          aws eks update-kubeconfig \
+            --name "$EKS_CLUSTER" \
+            --region "$AWS_REGION" \
+            --kubeconfig "$KUBECONFIG"
+          sed "s#__IMAGE__#${IMAGE}#" landing/k8s/landing.yaml \
+            | kubectl --namespace "$K8S_NAMESPACE" apply -f -
+          kubectl --namespace "$K8S_NAMESPACE" rollout status \
+            "deployment/$DEPLOYMENT_NAME" \
+            --timeout=5m
+
+      - name: Cleanup credentials
+        if: always()
+        shell: bash
+        run: |
+          rm -f -- "${KUBECONFIG:-}"
+          if [[ "${DOCKER_CONFIG:-}" == "$RUNNER_TEMP"/docker-config.* ]]; then
+            rm -rf -- "$DOCKER_CONFIG"
+          fi

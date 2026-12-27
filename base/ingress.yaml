@@ -1,0 +1,58 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: backend
+  namespace: jevra
+  annotations:
+    # 허용 네트워크 IP 화이트리스트 (운영 배포 시 실제 허용 CIDR로 교체)
+    nginx.ingress.kubernetes.io/whitelist-source-range: "203.0.113.0/24"
+    # 경력 MD 업로드(파일 최대 1MiB, multipart 요청 최대 2MB)가 nginx 기본 1m 한도에 막히지 않도록 허용
+    nginx.ingress.kubernetes.io/proxy-body-size: 2m
+    # 챗봇 질의는 AI 에이전트 검색·평가로 60초(nginx 기본)를 넘길 수 있어 504로 먼저 끊기지 않게 늘린다 (#61)
+    # 순서: 앱 CHAT_TIMEOUT_MS(90s) ≤ Ingress(120s), BE ai.chat.read-timeout(90s) < Ingress(120s)
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "120"
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "10"
+spec:
+  ingressClassName: public-nginx
+  tls:
+    - hosts:
+        - jevra.example.com
+      secretName: team-tls
+  rules:
+    - host: jevra.example.com
+      http:
+        paths:
+          # 백엔드 API(/api/v1/...), /health, 앱 딥링크 중계 페이지만 노출한다. / 는 landing 이 받는다.
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: backend
+                port:
+                  number: 8080
+          # API 명세 API-001: 서버 헬스체크(/health, 공개)
+          - path: /health
+            pathType: Exact
+            backend:
+              service:
+                name: backend
+                port:
+                  number: 8080
+          # 앱 딥링크 중계 페이지(JevRA-Server #179): 브라우저가 연 주소를 jevra:// 로 넘겨 앱을 띄운다.
+          # Slack 로그인 콜백
+          - path: /auth/slack/callback
+            pathType: Exact
+            backend:
+              service:
+                name: backend
+                port:
+                  number: 8080
+          # Slack 알림 버튼 (/open/hr/review 등)
+          - path: /open
+            pathType: Prefix
+            backend:
+              service:
+                name: backend
+                port:
+                  number: 8080

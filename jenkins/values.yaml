@@ -1,0 +1,49 @@
+# JevRA-Infra-Public/jenkins/values.yaml
+# 대상 namespace에 Jenkins를 설치할 때 쓰는 Helm 설정
+# 설치: helm install jenkins jenkins/jenkins -n <namespace> -f jenkins/values.yaml
+# 수정 후 반영: helm upgrade jenkins jenkins/jenkins -n <namespace> -f jenkins/values.yaml
+
+controller:
+  # 별도 작업용 Pod 없이 Jenkins 본체에서 작업을 하나씩 실행
+  numExecutors: 1
+
+  # team-quota(CPU limit 4) 안에 들어가도록 작게 설정
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      cpu: 500m
+      memory: 1536Mi
+
+  installPlugins:
+    - workflow-aggregator     # Pipeline(Jenkinsfile) 실행
+    - git                     # GitHub 저장소 받기
+    - credentials-binding     # Credentials를 환경변수로 사용
+    - pipeline-utility-steps  # 파이프라인 보조 기능
+
+  # 외부 주소는 동작 확인과 관리자 비밀번호 변경 후에 열기
+  # 열 때는 enabled: true로 바꾸고 아래 주석 해제
+  ingress:
+    enabled: false
+    # ingressClassName: nginx
+    # hostName: jenkins.도메인
+    # tls:
+    #   - secretName: team-tls
+    #     hosts:
+    #       - jenkins.도메인
+
+# 작업용 Pod를 띄우려면 Role 권한이 필요한데 네임스페이스 권한이 없어 끔
+agent:
+  enabled: false
+
+# Jenkins 설정, 작업 기록, 내려받은 도구(kubectl, aws)를 저장할 디스크
+persistence:
+  size: 8Gi
+  storageClass: gp3
+
+# 네임스페이스 권한으로는 Role, RoleBinding, ServiceAccount를 만들 수 없어서 끔
+rbac:
+  create: false
+serviceAccount:
+  create: false

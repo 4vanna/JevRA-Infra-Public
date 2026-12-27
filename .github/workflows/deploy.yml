@@ -1,0 +1,90 @@
+name: Deploy infrastructure
+
+# 공개 아카이브 저장소이므로 main 푸시 자동 배포를 비활성화하고 수동 실행(workflow_dispatch)으로 전환했습니다.
+# 재배포 시 저장소 Variables(AWS_DEPLOY_ROLE_ARN, EKS_CLUSTER, K8S_NAMESPACE 등)를 등록한 뒤 수동 실행하세요.
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-infra
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'ap-northeast-2' }}
+  EKS_CLUSTER: ${{ vars.EKS_CLUSTER }}
+  K8S_NAMESPACE: ${{ vars.K8S_NAMESPACE }}
+
+jobs:
+  deploy:
+    runs-on:
+      group: ${{ vars.DEPLOY_RUNNER_GROUP || 'self-hosted' }}
+      labels: macOS
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out manifests
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure job environment
+        run: echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-infra-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure kubectl
+        run: |
+          set -euo pipefail
+          aws eks update-kubeconfig \
+            --name "$EKS_CLUSTER" \
+            --region "$AWS_REGION" \
+            --kubeconfig "$KUBECONFIG"
+
+      # 로컬에서는 클러스터에 접근할 수 없으므로, apply 전에 바꿀 수 없는 저장소 설정과 PVC를 로그에 남긴다.
+      - name: Show current storage state
+        run: |
+          echo "--- statefulset/neo4j volumeClaimTemplates"
+          kubectl --namespace "$K8S_NAMESPACE" get statefulset neo4j \
+            -o jsonpath='{.spec.volumeClaimTemplates}' || true
+          echo
+          echo "--- pvc"
+          kubectl --namespace "$K8S_NAMESPACE" get pvc || true
+
+      - name: Apply manifests
+        run: |
+          set -euo pipefail
+          if [[ -f base/kustomization.yaml || -f base/kustomization.yml ]]; then
+            kubectl apply \
+              --namespace "$K8S_NAMESPACE" \
+              --kustomize base
+          else
+            kubectl apply \
+              --namespace "$K8S_NAMESPACE" \
+              --filename base/ \
+              --recursive
+          fi
+
+      # Pod 템플릿이 바뀌면 Neo4j가 재시작되므로 준비될 때까지 기다린다.
+      - name: Wait for Neo4j
+        run: |
+          kubectl --namespace "$K8S_NAMESPACE" rollout status \
+            statefulset/neo4j --timeout=5m
+
+      - name: Show deployed resources
+        if: always()
+        run: |
+          kubectl --namespace "$K8S_NAMESPACE" get \
+            deployments,statefulsets,services,ingresses,pods
+
+      - name: Cleanup kubeconfig
+        if: always()
+        run: rm -f -- "${KUBECONFIG:-}"

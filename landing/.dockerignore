@@ -1,0 +1,7 @@
+node_modules
+dist
+k8s
+tsconfig.tsbuildinfo
+.DS_Store
+.gitignore
+Dockerfile

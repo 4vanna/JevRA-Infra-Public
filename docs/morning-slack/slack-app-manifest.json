@@ -1,0 +1,10 @@
+{
+  "display_information": {
+    "name": "JevRA 일정봇",
+    "description": "담당자별 WBS 개발 일정과 진행상황 안내",
+    "background_color": "#26324a"
+  },
+  "features": {"bot_user": {"display_name": "JevRA 일정봇", "always_online": false}},
+  "oauth_config": {"scopes": {"bot": ["chat:write", "im:write", "users:read"]}},
+  "settings": {"org_deploy_enabled": false, "socket_mode_enabled": false, "token_rotation_enabled": false}
+}

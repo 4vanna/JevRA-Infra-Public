@@ -1,0 +1,64 @@
+services:
+  frontend:
+    build:
+      context: ../JevRA-Client
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8081}
+    ports:
+      - "3001:80"
+
+  backend:
+    build:
+      context: ../JevRA-Server
+    ports:
+      - "8081:8080"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD}
+      AI_SERVER_URL: http://ai:8000
+      JWT_SECRET: ${JWT_SECRET}
+      SAMPLE_HR_PASSWORD: ${SAMPLE_HR_PASSWORD:-}
+      ALLOWED_EMAIL_DOMAINS: ${ALLOWED_EMAIL_DOMAINS:-sk.com}
+      # AI가 표준 목록을 BE에서 받을 때 쓰는 토큰 (비우면 AI는 저장소의 config/standard.yml 사용)
+      BE_STANDARDS_TOKEN: ${BE_STANDARDS_TOKEN:-}
+      # 키 없이 화면만 볼 때는 mock (고정 응답), 샘플 데이터 적재는 sample-load 프로필이 replay로 바꿈
+      AI_NORMALIZE_MODE: ${AI_NORMALIZE_MODE:-real}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-app://jevra,http://localhost:5173,http://localhost:3001}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 15s
+      start_period: 40s
+      start_interval: 3s
+      timeout: 5s
+      retries: 5
+    volumes:
+      # BE는 원본 파일을 /app/data/profile-files에 저장한다 (STORAGE_TYPE=local 기본값)
+      - original_files:/app/data
+
+  ai:
+    build:
+      context: ../JevRA-AI
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "8002:8000"
+    environment:
+      TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+      CHATBOT_LLM_API_KEY: ${CHATBOT_LLM_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # 챗봇이 직원 검색 등을 BE API로 조회한다 (없으면 AI가 가짜 데이터로 답함)
+      BE_BASE_URL: http://backend:8080
+      BE_STANDARDS_URL: ${BE_STANDARDS_TOKEN:+http://backend:8080/internal/api/v1/standards/export}
+      BE_STANDARDS_TOKEN: ${BE_STANDARDS_TOKEN:-}
+
+volumes:
+  original_files:

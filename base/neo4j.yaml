@@ -1,0 +1,107 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: neo4j
+  namespace: jevra
+spec:
+  type: ClusterIP
+  selector:
+    app: neo4j
+  ports:
+    - name: http
+      port: 7474
+      targetPort: http
+    - name: bolt
+      port: 7687
+      targetPort: bolt
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: neo4j-headless
+  namespace: jevra
+spec:
+  clusterIP: None
+  selector:
+    app: neo4j
+  ports:
+    - name: http
+      port: 7474
+      targetPort: http
+    - name: bolt
+      port: 7687
+      targetPort: bolt
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: neo4j
+  namespace: jevra
+spec:
+  serviceName: neo4j-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app: neo4j
+  template:
+    metadata:
+      labels:
+        app: neo4j
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: neo4j
+          image: neo4j:5.26.32
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 7474
+            - name: bolt
+              containerPort: 7687
+          env:
+            - name: DB_AUTH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: db-secret
+                  key: NEO4J_PASSWORD
+            - name: NEO4J_AUTH
+              value: neo4j/$(DB_AUTH_PASSWORD)
+            - name: NEO4J_server_memory_heap_initial__size
+              value: 256m
+            - name: NEO4J_server_memory_heap_max__size
+              value: 512m
+            - name: NEO4J_server_memory_pagecache_size
+              value: 256m
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 250m
+              memory: 768Mi
+            limits:
+              cpu: "1"
+              memory: 1536Mi
+          startupProbe:
+            tcpSocket:
+              port: bolt
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: bolt
+            periodSeconds: 5
+            timeoutSeconds: 5
+  # 생성 후 변경할 수 없는 필드다. 실행 중인 StatefulSet(최초 배포 7207387)과 한 글자도 다르지 않게 유지한다.
+  # 데이터는 이 템플릿으로 만들어진 PVC data-neo4j-0에 있다.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        storageClassName: gp3
+        resources:
+          requests:
+            storage: 5Gi

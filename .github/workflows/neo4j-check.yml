@@ -1,0 +1,114 @@
+name: Neo4j load check
+
+on:
+  workflow_dispatch:   # Actions 탭에서 버튼으로만 실행
+
+permissions:
+  id-token: write      # AWS 키 대신 GitHub OIDC로 역할을 맡는다
+  contents: read
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'ap-northeast-2' }}
+  EKS_CLUSTER: ${{ vars.EKS_CLUSTER }}
+  K8S_NAMESPACE: ${{ vars.K8S_NAMESPACE }}
+  NEO4J_IMAGE: neo4j:5.26.32
+
+jobs:
+  check:
+    runs-on:
+      group: ${{ vars.DEPLOY_RUNNER_GROUP || 'self-hosted' }}
+      labels: macOS
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure job environment
+        run: |
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+          # 실행마다 다른 이름을 써서 다른 실행과 겹치지 않게 한다.
+          echo "CHECK_NAME=neo4j-check-${{ github.run_id }}" >> "$GITHUB_ENV"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-neo4j-check-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - run: aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$AWS_REGION" --kubeconfig "$KUBECONFIG"
+
+      # 막히면 무엇이 막혔는지 보이도록 필요한 권한을 먼저 출력한다.
+      - name: Show permissions
+        run: |
+          for check in "create configmaps" "create jobs.batch" "get pods/log" "delete jobs.batch" "delete configmaps"; do
+            printf '%-22s %s\n' "$check" "$(kubectl -n "$K8S_NAMESPACE" auth can-i $check 2>&1 || true)"
+          done
+
+      # Pod 안에서 실행(kubectl exec)할 권한이 없어, 일회용 Job이 neo4j 서비스에 접속해 읽기 전용 쿼리를 돌린다.
+      # 비밀번호는 StatefulSet과 같은 db-secret의 NEO4J_PASSWORD를 쓴다.
+      - name: Run read-only checks
+        run: |
+          set -euo pipefail
+          kubectl -n "$K8S_NAMESPACE" create configmap "$CHECK_NAME" \
+            --from-file=neo4j-check.cypher=scripts/neo4j-check.cypher
+          cat <<YAML | kubectl -n "$K8S_NAMESPACE" apply -f -
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: $CHECK_NAME
+            labels:
+              app: neo4j-check
+          spec:
+            backoffLimit: 0
+            ttlSecondsAfterFinished: 600
+            template:
+              metadata:
+                labels:
+                  app: neo4j-check
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: cypher-shell
+                    image: $NEO4J_IMAGE
+                    command: ["sh", "-c"]
+                    args:
+                      - cypher-shell -a bolt://neo4j:7687 -u neo4j -p "\$NEO4J_PASSWORD" --format plain -f /check/neo4j-check.cypher
+                    env:
+                      - name: NEO4J_PASSWORD
+                        valueFrom:
+                          secretKeyRef:
+                            name: db-secret
+                            key: NEO4J_PASSWORD
+                      - name: JAVA_OPTS
+                        value: -Xmx256m
+                    resources:
+                      requests:
+                        cpu: 100m
+                        memory: 256Mi
+                      limits:
+                        memory: 512Mi
+                    volumeMounts:
+                      - name: check
+                        mountPath: /check
+                volumes:
+                  - name: check
+                    configMap:
+                      name: $CHECK_NAME
+          YAML
+          status=0
+          kubectl -n "$K8S_NAMESPACE" wait --for=condition=complete "job/$CHECK_NAME" --timeout=180s || status=$?
+          echo "----- 점검 결과 -----"
+          kubectl -n "$K8S_NAMESPACE" logs "job/$CHECK_NAME" || true
+          if [ "$status" -ne 0 ]; then
+            kubectl -n "$K8S_NAMESPACE" describe "job/$CHECK_NAME" || true
+            kubectl -n "$K8S_NAMESPACE" get pods -l "job-name=$CHECK_NAME" -o wide || true
+            exit "$status"
+          fi
+
+      - name: Clean up
+        if: always()
+        run: |
+          kubectl -n "$K8S_NAMESPACE" delete job "$CHECK_NAME" --ignore-not-found --wait=false || true
+          kubectl -n "$K8S_NAMESPACE" delete configmap "$CHECK_NAME" --ignore-not-found || true
+          rm -f -- "${KUBECONFIG:-}"

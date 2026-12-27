@@ -1,0 +1,296 @@
+name: Demo profile reload
+
+# 운영 가상 프로필(V001~V200)을 지우고 500명(V001~V500)을 다시 넣기 위한 준비 (#62).
+# 순서: dry-run으로 결과 확인 → apply → 캠퍼스망에서 scripts/demo-reload/seed_demo.py로 업로드·검토 확정.
+#   dry-run      RDS는 같은 SQL을 실행한 뒤 ROLLBACK, Neo4j는 읽기 전용 집계, S3는 지울 키 수만 센다
+#   apply        RDS COMMIT → Neo4j 정리 → S3 원본 삭제. RDS가 이미 적용됐으면 SQL이 스스로 멈춘다
+#   names        적재 뒤 V201~V500 이름 채우기 (RDS names.sql → Neo4j names.cypher, 이름이 사번 그대로인 것만)
+# 이름을 채운 뒤에는 "이름 ≠ 사번 = 실제 계정" 규칙이 깨지므로 dry-run·apply는 RDS 안전장치에서 멈춘다.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "dry-run / apply / names"
+        type: choice
+        options: [dry-run, apply, names]
+        default: dry-run
+      confirm:
+        description: "apply·names는 RELOAD-V001-V500 을 입력해야 실행됩니다"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  id-token: write      # AWS 키 대신 GitHub OIDC로 역할을 맡는다
+  contents: read
+
+concurrency:
+  group: demo-reload
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'ap-northeast-2' }}
+  EKS_CLUSTER: ${{ vars.EKS_CLUSTER }}
+  K8S_NAMESPACE: ${{ vars.K8S_NAMESPACE }}
+  POSTGRES_IMAGE: postgres:16-alpine
+  NEO4J_IMAGE: neo4j:5.26.32
+  AWS_CLI_IMAGE: amazon/aws-cli:2.15.0
+  MODE: ${{ github.event.inputs.mode }}
+
+jobs:
+  reload:
+    runs-on:
+      group: ${{ vars.DEPLOY_RUNNER_GROUP || 'self-hosted' }}
+      labels: macOS
+    timeout-minutes: 40
+    steps:
+      - name: Require main branch and confirmation
+        env:
+          CONFIRM: ${{ github.event.inputs.confirm }}
+        run: |
+          if [ "${{ github.ref_name }}" != "main" ]; then
+            echo "::error::AWS OIDC 배포 역할은 main 브랜치에서만 허용됩니다. Use workflow from → Branch: main"
+            exit 1
+          fi
+          if [ "$MODE" != "dry-run" ] && [ "$CONFIRM" != "RELOAD-V001-V500" ]; then
+            echo "::error::$MODE 는 confirm 칸에 RELOAD-V001-V500 을 입력해야 실행됩니다."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure job environment
+        run: |
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+          echo "PREFIX=demo-reload-${{ github.run_id }}" >> "$GITHUB_ENV"
+          chmod +x scripts/demo-reload/run-job.sh
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-demo-reload-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - run: aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$AWS_REGION" --kubeconfig "$KUBECONFIG"
+
+      - name: Show permissions
+        run: |
+          for check in "create configmaps" "create jobs.batch" "get jobs.batch" "get pods/log"; do
+            read -r verb resource <<< "$check"
+            printf '%-22s %s\n' "$check" "$(kubectl -n "$K8S_NAMESPACE" auth can-i "$verb" "$resource" 2>&1 || true)"
+          done
+
+      # backend와 같은 rds-credentials로 reset.sql(names 모드는 names.sql)을 한 트랜잭션으로 실행한다.
+      - name: RDS (${{ env.MODE }})
+        run: |
+          set -euo pipefail
+          name="$PREFIX-rds"
+          apply=$([ "$MODE" = "dry-run" ] && echo 0 || echo 1)
+          sql=$([ "$MODE" = "names" ] && echo names.sql || echo reset.sql)
+          kubectl -n "$K8S_NAMESPACE" create configmap "$name" --from-file=run.sql="scripts/demo-reload/$sql"
+          cat > "$RUNNER_TEMP/rds-job.yaml" <<YAML
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: $name
+            labels: {app: demo-reload}
+          spec:
+            backoffLimit: 0
+            ttlSecondsAfterFinished: 3600
+            template:
+              metadata:
+                labels: {app: demo-reload}
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: psql
+                    image: $POSTGRES_IMAGE
+                    command: ["sh", "-eu", "-c"]
+                    args:
+                      - |
+                        url="\${SPRING_DATASOURCE_URL#jdbc:postgresql://}"
+                        hostport="\${url%%/*}"
+                        db_and_q="\${url#*/}"
+                        PGDATABASE="\${db_and_q%%\?*}"
+                        PGHOST="\${hostport%%:*}"
+                        case "\$hostport" in
+                          *:*) PGPORT="\${hostport#*:}" ;;
+                          *)   PGPORT=5432 ;;
+                        esac
+                        export PGHOST PGPORT PGDATABASE
+                        psql -v ON_ERROR_STOP=1 -v apply=$apply -P pager=off -f /reload/run.sql
+                    env:
+                      - name: SPRING_DATASOURCE_URL
+                        valueFrom: {secretKeyRef: {name: rds-credentials, key: SPRING_DATASOURCE_URL}}
+                      - name: PGUSER
+                        valueFrom: {secretKeyRef: {name: rds-credentials, key: PGUSER}}
+                      - name: PGPASSWORD
+                        valueFrom: {secretKeyRef: {name: rds-credentials, key: PGPASSWORD}}
+                    resources:
+                      requests: {cpu: 100m, memory: 128Mi}
+                      limits: {memory: 256Mi}
+                    volumeMounts:
+                      - {name: reload, mountPath: /reload}
+                volumes:
+                  - name: reload
+                    configMap: {name: $name}
+          YAML
+          scripts/demo-reload/run-job.sh "$name" "$RUNNER_TEMP/rds-job.yaml"
+          sed -n 's/^S3_KEY //p' "$RUNNER_TEMP/$name.log" > "$RUNNER_TEMP/s3-keys.txt"
+          echo "지울 S3 원본: $(wc -l < "$RUNNER_TEMP/s3-keys.txt" | tr -d ' ')건"
+          if [ "$MODE" != "dry-run" ] && ! grep -q '적용 완료 (COMMIT)' "$RUNNER_TEMP/$name.log"; then
+            echo "::error::RDS가 COMMIT 되지 않았습니다."
+            exit 1
+          fi
+
+      - name: Keep S3 key list
+        if: env.MODE == 'apply' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-reload-s3-keys
+          path: ${{ runner.temp }}/s3-keys.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # StatefulSet과 같은 db-secret으로 neo4j 서비스에 접속한다. dry-run은 읽기 전용 집계만.
+      - name: Neo4j (${{ env.MODE }})
+        run: |
+          set -euo pipefail
+          name="$PREFIX-neo4j"
+          # dry-run은 check.cypher만, apply는 apply.cypher를 먼저 실행한 뒤 같은 점검으로 결과를 남긴다
+          case "$MODE" in
+            dry-run) scripts="check" ;;
+            names)   scripts="names" ;;
+            *)       scripts="apply check" ;;
+          esac
+          kubectl -n "$K8S_NAMESPACE" create configmap "$name" \
+            --from-file=check.cypher=scripts/demo-reload/neo4j-check.cypher \
+            --from-file=apply.cypher=scripts/demo-reload/neo4j-apply.cypher \
+            --from-file=names.cypher=scripts/demo-reload/names.cypher
+          cat > "$RUNNER_TEMP/neo4j-job.yaml" <<YAML
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: $name
+            labels: {app: demo-reload}
+          spec:
+            backoffLimit: 0
+            ttlSecondsAfterFinished: 3600
+            template:
+              metadata:
+                labels: {app: demo-reload}
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: cypher-shell
+                    image: $NEO4J_IMAGE
+                    command: ["sh", "-eu", "-c"]
+                    args:
+                      - |
+                        for script in $scripts; do
+                          echo "--- \$script.cypher"
+                          cypher-shell -a bolt://neo4j:7687 -u neo4j -p "\$NEO4J_PASSWORD" --format plain -f "/reload/\$script.cypher"
+                        done
+                    env:
+                      - name: NEO4J_PASSWORD
+                        valueFrom: {secretKeyRef: {name: db-secret, key: NEO4J_PASSWORD}}
+                      - {name: JAVA_OPTS, value: -Xmx256m}
+                    resources:
+                      requests: {cpu: 100m, memory: 256Mi}
+                      limits: {memory: 512Mi}
+                    volumeMounts:
+                      - {name: reload, mountPath: /reload}
+                volumes:
+                  - name: reload
+                    configMap: {name: $name}
+          YAML
+          scripts/demo-reload/run-job.sh "$name" "$RUNNER_TEMP/neo4j-job.yaml"
+
+      # 백엔드와 같은 s3-access(IRSA)·s3-config(S3_BUCKET)로 지운 경력 파일의 원본만 키 단위로 지운다.
+      # Neo4j 다음에 둔다: 여기서 실패해도 DB·그래프는 이미 맞춰져 있고, 남은 원본은 키 목록 artifact로 다시 지울 수 있다.
+      - name: S3 originals (${{ env.MODE }})
+        run: |
+          set -euo pipefail
+          count=$(wc -l < "$RUNNER_TEMP/s3-keys.txt" | tr -d ' ')
+          if [ "$MODE" = "dry-run" ] || [ "$count" -eq 0 ]; then
+            echo "S3 원본 ${count}건 (dry-run이거나 지울 것이 없어 S3는 건드리지 않음)"
+            head -3 "$RUNNER_TEMP/s3-keys.txt" || true
+            exit 0
+          fi
+          name="$PREFIX-s3"
+          kubectl -n "$K8S_NAMESPACE" create configmap "$name" --from-file=keys.txt="$RUNNER_TEMP/s3-keys.txt"
+          cat > "$RUNNER_TEMP/s3-job.yaml" <<YAML
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: $name
+            labels: {app: demo-reload}
+          spec:
+            backoffLimit: 0
+            ttlSecondsAfterFinished: 3600
+            template:
+              metadata:
+                labels: {app: demo-reload}
+              spec:
+                restartPolicy: Never
+                serviceAccountName: s3-access
+                containers:
+                  - name: aws
+                    image: $AWS_CLI_IMAGE
+                    command: ["sh", "-eu", "-c"]
+                    args:
+                      - |
+                        deleted=0
+                        while IFS= read -r key; do
+                          [ -n "\$key" ] || continue
+                          aws s3 rm "s3://\$S3_BUCKET/\$key" --only-show-errors
+                          deleted=\$((deleted + 1))
+                        done < /keys/keys.txt
+                        echo "S3 원본 삭제 \${deleted}건"
+                    envFrom:
+                      - configMapRef: {name: s3-config}
+                    env:
+                      - {name: AWS_REGION, value: $AWS_REGION}
+                      - {name: AWS_DEFAULT_REGION, value: $AWS_REGION}
+                    resources:
+                      requests: {cpu: 100m, memory: 128Mi}
+                      limits: {memory: 256Mi}
+                    volumeMounts:
+                      - {name: keys, mountPath: /keys}
+                volumes:
+                  - name: keys
+                    configMap: {name: $name}
+          YAML
+          scripts/demo-reload/run-job.sh "$name" "$RUNNER_TEMP/s3-job.yaml"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## 가상 프로필 재적재 준비: \`$MODE\`"
+            for part in rds neo4j s3; do
+              log="$RUNNER_TEMP/$PREFIX-$part.log"
+              [ -f "$log" ] || continue
+              echo ""
+              echo "### $part"
+              echo '````text'
+              grep -v '^S3_KEY ' "$log" | head -c 60000
+              echo '````'
+            done
+            if [ "$MODE" = "apply" ]; then
+              echo ""
+              echo "다음: 캠퍼스망에서 \`scripts/demo-reload/seed_demo.py\`로 500명 업로드·검토 확정 (scripts/demo-reload/README.md)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # 배포 역할에 Job·ConfigMap 삭제 권한이 없을 수 있어 ttlSecondsAfterFinished와 함께 정리한다.
+      - name: Clean up
+        if: always()
+        run: |
+          for part in rds s3 neo4j; do
+            kubectl -n "$K8S_NAMESPACE" delete job "$PREFIX-$part" --ignore-not-found --wait=false 2>/dev/null || true
+            kubectl -n "$K8S_NAMESPACE" delete configmap "$PREFIX-$part" --ignore-not-found 2>/dev/null || true
+          done
+          rm -f -- "${KUBECONFIG:-}"

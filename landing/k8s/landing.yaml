@@ -1,0 +1,80 @@
+# EKS 배포용 landing 매니페스트.
+# image 의 __IMAGE__ 는 deploy-landing workflow 가 ECR 이미지 주소(<ECR_REGISTRY>/<ECR_REPOSITORY>:landing-<sha>)로 치환한다.
+# ECR 은 노드 IAM 권한으로 pull 하므로 imagePullSecrets 를 쓰지 않는다.
+# base/ 밖에 두어 Infra 공용 deploy.yml(base/ recursive apply)이 배포된 이미지 태그를 덮어쓰지 않도록 분리한다.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: landing
+  labels:
+    app: landing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: landing
+  template:
+    metadata:
+      labels:
+        app: landing
+    spec:
+      containers:
+        - name: landing
+          image: __IMAGE__
+          env:
+            # 기본 공개 상태("false", 캠퍼스 IP 화이트리스트는 Ingress에서 유지).
+            # 다시 JevRA DB 계정(이메일·비밀번호) HTTP Basic Auth로 보호할 때는 "true" 로 바꾸면 된다.
+            # 주의: "true" 인 동안은 backend의 SWAGGER_ENABLED=true / SWAGGER_AUTH_ENABLED=true 를 전제로 하며,
+            #       backend 측 Swagger를 먼저 끄면 fail-closed(접근 차단)로 동작한다.
+            - name: LANDING_AUTH_ENABLED
+              value: "false"
+            - name: AUTH_UPSTREAM_URL
+              value: "http://backend:8080/swagger-ui/index.html"
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            # 인증 성공 캐시(60초 TTL)를 디스크가 아닌 RAM(tmpfs)에만 보관한다.
+            - name: auth-cache
+              mountPath: /tmp/nginx-auth-cache
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 80
+            periodSeconds: 3
+            failureThreshold: 20
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 80
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 80
+            periodSeconds: 15
+      volumes:
+        - name: auth-cache
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: landing
+  labels:
+    app: landing
+spec:
+  type: ClusterIP
+  selector:
+    app: landing
+  ports:
+    - port: 80
+      targetPort: 80

@@ -1,0 +1,1007 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>JevRA 입력 단계 정규화</title>
+<!--
+  경력 입력 정규화 모션그래픽 v3 (단독 영상). v2 는 표준 목록에서 고르는 화면이라 "자유롭게 적은 걸 정규화" 가 안 보였음.
+  ① 화면 입력: 날짜만 YYYY-MM-DD, 나머지는 적은 그대로 (careerValidation: 날짜 외 입력값은 그대로 저장)
+  ② 템플릿: JevRA_경력_템플릿.md 내려받기 → 행만 채우기 → 업로드 시 형식 확인 → 입력창 반영
+  ③ Jev 정규화: 실제 행 V284 64줄 (ai/data/generated/V284.md) 의 표기 → 표준 ID 는 정답 세트(gold_normalize.jsonl) 기준.
+     주요성과는 파이프라인이 판정하지 않고 원문 그대로 저장 (preprocess_career_row) → 화면에도 "원문 그대로 보관".
+     확신도 기준은 ai/config/models.yml (auto 0.8 · review 0.5 · PROJECT 0.7). 행별 확신도는 실제 판정값이 없어 넣지 않음.
+  모든 움직임은 render(t) 하나가 시각 t 로부터 계산한다. ?capture=1 이면 render.cjs 가 찍고, ?t=12 는 정지.
+-->
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
+<style>
+:root {
+  --bg: #0b0b0d; --c: #0a84ff; --chi: #4aa3ff; --ok: #22c55e; --amb: #fbbf24;
+  --t1: #e8eaef; --t2: #9aa2b4; --t3: #6b7385; --ink: #1d1d1f;
+  --sans: 'Pretendard Variable', 'Pretendard', -apple-system, sans-serif;
+  --mono: Menlo, 'Pretendard Variable', 'Pretendard', monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; background: var(--bg); overflow: hidden; }
+body.preview { display: grid; place-items: center; }
+#stage { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: var(--bg); color: #fff;
+  font-family: var(--sans); letter-spacing: -0.02em; word-break: keep-all;
+  -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
+body.preview #stage { position: absolute; left: 50%; top: 50%; }
+.abs { position: absolute; }
+svg { display: block; overflow: visible; }
+#amb { position: absolute; inset: 0; background: radial-gradient(1250px 860px at 64% 50%, rgb(10 132 255 / 0.075), transparent 70%); }
+
+/* ───── 인트로 / 아웃트로 ───── */
+#intro, #outro { position: absolute; inset: 0; z-index: 9; }
+.ctr { position: absolute; left: 0; right: 0; text-align: center; }
+.i-k { top: 300px; font-size: 27px; font-weight: 700; color: var(--chi); letter-spacing: -0.01em; }
+.i-t { top: 346px; font-size: 90px; font-weight: 800; letter-spacing: -0.05em; line-height: 110px; }
+.i-t em, .o-t em { font-style: normal; color: var(--chi); }
+.i-s { top: 480px; font-size: 34px; font-weight: 500; color: var(--t2); }
+.i-row { top: 604px; display: flex; justify-content: center; align-items: center; gap: 16px; }
+.ip { height: 64px; padding: 0 28px; border-radius: 18px; font-size: 27px; font-weight: 700; display: flex; align-items: center; gap: 12px;
+  background: rgb(255 255 255 / 0.06); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); white-space: nowrap; }
+.ip.res { background: rgb(10 132 255 / 0.18); box-shadow: inset 0 0 0 1.5px rgb(74 163 255 / 0.65); color: #d9ecff; }
+.io { font-size: 23px; color: var(--t3); font-weight: 600; }
+.ia { width: 46px; height: 24px; }
+.o-t { top: 318px; font-size: 84px; font-weight: 800; line-height: 108px; letter-spacing: -0.05em; }
+.o-s { top: 556px; font-size: 30px; font-weight: 500; color: var(--t2); }
+.o-chips { top: 650px; display: flex; justify-content: center; gap: 18px; }
+.o-chip { height: 68px; padding: 0 28px; border-radius: 20px; background: rgb(255 255 255 / 0.06); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.13);
+  font-size: 27px; font-weight: 700; display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+.o-chip .ic { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; background: rgb(10 132 255 / 0.2); color: var(--chi); }
+
+/* ───── 브랜드 / 캡션 ───── */
+#brand { left: 88px; top: 62px; display: flex; align-items: center; gap: 10px; font-size: 23px; font-weight: 800; letter-spacing: -0.03em; z-index: 7; }
+#brand img { height: 32px; }
+#brand span { margin-left: 10px; font-size: 17px; font-weight: 600; color: var(--t3); letter-spacing: -0.01em; }
+.cap { position: absolute; left: 88px; top: 0; width: 520px; height: 1080px; z-index: 7; }
+.cap .lb { position: absolute; top: 232px; font-size: 26px; font-weight: 700; color: var(--chi); }
+.cap .tt { position: absolute; top: 280px; font-size: 53px; line-height: 66px; font-weight: 800; letter-spacing: -0.045em; white-space: nowrap; }
+.viz { position: absolute; top: 452px; left: 0; width: 520px; height: 150px; }
+.steps { position: absolute; top: 640px; left: 0; width: 520px; }
+.st { position: relative; height: 66px; display: flex; align-items: center; gap: 16px; font-size: 25px; font-weight: 650; white-space: nowrap; }
+.st .dot { position: relative; width: 36px; height: 36px; border-radius: 50%; flex: none; }
+.st .dot b, .st .dot svg { position: absolute; inset: 0; display: grid; place-items: center; font-size: 17px; font-weight: 800; }
+.st .dot svg { padding: 9px; width: 36px; height: 36px; }
+
+/* 캡션 시각 요소 */
+.vz-k { position: absolute; left: 0; top: 0; font-size: 19px; font-weight: 600; color: var(--t3); }
+.var { position: absolute; top: 36px; height: 44px; padding: 0 16px; border-radius: 12px; font-size: 21px; font-weight: 650; color: #c3c8d3;
+  background: rgb(255 255 255 / 0.05); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12); display: flex; align-items: center; white-space: nowrap; }
+.var i { position: absolute; left: 10px; right: 10px; top: 50%; height: 2.5px; margin-top: -1px; background: #ff6b5e; border-radius: 2px; transform-origin: 0 50%; }
+.stdp { position: absolute; left: 0; top: 96px; height: 48px; padding: 0 18px 0 14px; border-radius: 13px; font-size: 23px; font-weight: 750; color: #fff;
+  background: rgb(34 197 94 / 0.16); box-shadow: inset 0 0 0 1.5px rgb(34 197 94 / 0.6); display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.stdp em { font-style: normal; font-size: 15px; font-weight: 800; color: #0b0b0d; background: var(--ok); border-radius: 6px; padding: 3px 7px; }
+.rule { position: absolute; left: 0; height: 52px; display: flex; align-items: center; gap: 12px; font-size: 23px; font-weight: 700; white-space: nowrap; }
+.rule .ri { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; }
+.rule em { font-style: normal; font-size: 17px; font-weight: 800; padding: 5px 10px; border-radius: 8px; margin-left: 4px; }
+.rule.lock .ri { background: rgb(251 191 36 / 0.16); color: var(--amb); }
+.rule.lock em { background: rgb(251 191 36 / 0.18); color: #ffd56b; }
+.rule.add .ri { background: rgb(10 132 255 / 0.18); color: var(--chi); }
+.rule.add em { background: rgb(10 132 255 / 0.2); color: #9fd0ff; }
+.eq { position: absolute; left: 0; top: 8px; display: flex; align-items: center; gap: 14px; white-space: nowrap; }
+.eq span { height: 52px; padding: 0 20px; border-radius: 14px; font-size: 22px; font-weight: 700; display: flex; align-items: center;
+  background: rgb(255 255 255 / 0.06); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); }
+.eq b { font-size: 34px; font-weight: 800; color: var(--t2); }
+.eq2 { position: absolute; left: 0; top: 80px; display: flex; align-items: center; gap: 12px; font-size: 22px; font-weight: 700; color: #d9ecff; white-space: nowrap; }
+.eq2 .md { height: 50px; padding: 0 18px; border-radius: 14px; display: flex; align-items: center; gap: 10px; background: rgb(10 132 255 / 0.18); box-shadow: inset 0 0 0 1.5px rgb(74 163 255 / 0.6); }
+
+/* ───── 앱 창 (밝은 화면) ───── */
+#win { left: 640px; top: 140px; width: 1200px; height: 800px; background: #fff; border-radius: 22px; color: var(--ink); overflow: hidden; z-index: 10;
+  box-shadow: 0 40px 120px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.06); transform-origin: 50% 50%; }
+.wh { left: 32px; top: 0; width: 1136px; height: 72px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #f0f0f0; }
+.wh b { font-size: 26px; font-weight: 800; letter-spacing: -0.03em; }
+.wh span { font-size: 15px; font-weight: 650; color: #8a5900; background: #fff6d6; padding: 6px 12px; border-radius: 8px; }
+#tbar { left: 28px; top: 84px; width: 1144px; height: 86px; background: #f7f7f7; border: 1px solid #e6e6e6; border-radius: 14px;
+  display: flex; align-items: center; justify-content: space-between; padding: 0 18px 0 22px; }
+.tbt strong { display: block; font-size: 19px; font-weight: 800; }
+.tbt p { margin-top: 5px; font-size: 15px; color: #8c8c8c; }
+.tbb { display: flex; gap: 10px; }
+.btn { height: 46px; padding: 0 18px; border-radius: 10px; border: 1.5px solid #d6d6d6; background: #fff; font-size: 16px; font-weight: 650;
+  display: inline-flex; align-items: center; gap: 8px; color: #333; white-space: nowrap; }
+.btn svg { width: 18px; height: 18px; }
+.btn.pri { background: var(--ink); border-color: var(--ink); color: #fff; }
+.nav { left: 28px; top: 194px; width: 200px; display: flex; flex-direction: column; gap: 4px; }
+.nav .nk { font-size: 14px; color: #a0a0a0; margin-bottom: 6px; padding-left: 14px; }
+.nav span { font-size: 17px; color: #555; padding: 11px 14px; border-radius: 10px; white-space: nowrap; }
+.nav span.on { background: #fff0c8; color: var(--ink); font-weight: 750; }
+.main { left: 252px; top: 190px; width: 920px; height: 520px; }
+.mt { left: 0; top: 0; font-size: 24px; font-weight: 800; }
+#mdetail { left: 0; top: 38px; font-size: 15px; color: #969696; white-space: nowrap; }
+#notice { left: 0; top: 32px; width: 920px; height: 34px; border-radius: 8px; background: #edf7ed; color: #785500; font-size: 15px; font-weight: 650;
+  display: flex; align-items: center; gap: 8px; padding: 0 14px; white-space: nowrap; opacity: 0; }
+#card { left: 0; top: 74px; width: 920px; height: 440px; border: 1.5px solid #e6e6e6; border-radius: 14px; }
+.eh { left: 22px; top: 16px; width: 874px; display: flex; justify-content: space-between; font-size: 15px; }
+.eh b { font-weight: 800; color: #444; }
+.eh span { color: #a8a8a8; }
+.fld { position: absolute; }
+.fld label { display: block; font-size: 15px; color: #6e6e6e; height: 22px; white-space: nowrap; }
+.inp { position: absolute; left: 0; top: 24px; height: 44px; border: 1.5px solid #e0e0e0; border-radius: 9px; background: #fff; font-size: 19px;
+  display: flex; align-items: center; padding: 0 14px; overflow: hidden; white-space: nowrap; }
+.inp .ph { position: absolute; left: 15px; top: 0; height: 41px; display: flex; align-items: center; color: #ababab; }
+.inp .v { position: relative; color: var(--ink); font-weight: 500; }
+.inp .cr { position: relative; display: inline-block; width: 2px; height: 22px; background: var(--c); margin-left: 1px; opacity: 0; }
+.tg { position: absolute; right: 10px; top: 8px; height: 26px; padding: 0 9px 0 7px; border-radius: 7px; font-size: 13px; font-weight: 800;
+  display: flex; align-items: center; gap: 4px; background: #e7f6ec; color: #1a7f37; }
+.tg svg { width: 13px; height: 13px; }
+.tg.fmt { background: #e9f2ff; color: #0a5bd3; }
+.ft { left: 252px; top: 724px; width: 920px; height: 52px; display: flex; align-items: center; gap: 10px; }
+.ft p { flex: 1; font-size: 15px; color: #969696; white-space: nowrap; }
+#wdim { left: 0; top: 0; width: 1200px; height: 800px; background: rgb(10 12 16 / 0.42); opacity: 0; }
+
+/* 표준 목록 (datalist) */
+#dd { left: 0; top: 0; width: 281px; background: #fff; border-radius: 12px; color: var(--ink); padding: 8px; opacity: 0; z-index: 12;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 0.32), 0 0 0 1px #e2e2e2; }
+#dd .ddh { height: 28px; font-size: 13px; color: #9a9a9a; font-weight: 700; padding: 3px 10px 0; }
+#dd .ddo { height: 44px; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; font-size: 18px; font-weight: 500; }
+#dd .ddo em { font-style: normal; font-size: 12px; font-weight: 800; color: #1a7f37; background: #e7f6ec; padding: 3px 7px; border-radius: 6px; }
+#dd .ddo b { color: var(--c); font-weight: 800; }
+
+/* md 코드 카드 공통 */
+.code { font-family: var(--mono); letter-spacing: 0; }
+.ln { position: relative; height: 40px; display: flex; align-items: center; white-space: nowrap; }
+.h2 { color: #7cc4ff; font-weight: 700; }
+.row .p { width: 28px; text-align: center; color: #596072; flex: none; }
+.row .c { flex: none; white-space: nowrap; position: relative; }
+.row .c.clip { overflow: hidden; -webkit-mask-image: linear-gradient(90deg, #000 78%, transparent); }
+.row.hdr .c { color: #e8eaef; }
+.row.div .c { color: #596072; }
+.row.val .c { color: #fff; font-weight: 700; }
+.mdbadge { font-family: var(--sans); font-size: 12px; font-weight: 800; color: #0b0b0d; background: var(--chi); border-radius: 5px; padding: 3px 6px; letter-spacing: 0; }
+
+#ovclip { left: 640px; top: 140px; width: 1200px; height: 800px; border-radius: 22px; overflow: hidden; z-index: 11; }
+#ov { position: absolute; left: 20px; top: 496px; width: 1160px; height: 284px; background: #15171c; border-radius: 16px; color: var(--t1); opacity: 0;
+  box-shadow: 0 -24px 70px rgb(0 0 0 / 0.35), 0 0 0 1px rgb(255 255 255 / 0.08); }
+.ovh { height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 24px; border-bottom: 1px solid rgb(255 255 255 / 0.08); }
+.ovh b { font-size: 19px; font-weight: 700; }
+.ovh em { font-style: normal; margin-left: auto; font-size: 16px; color: var(--t2); font-weight: 550; }
+#ov .code { padding: 14px 0 0 30px; font-size: 15px; }
+#ovband { position: absolute; left: 12px; right: 12px; top: 0; height: 40px; border-radius: 8px; background: rgb(10 132 255 / 0.16); box-shadow: inset 3px 0 0 var(--chi); opacity: 0; }
+
+/* 템플릿 편집기 */
+#ed { left: 650px; top: 176px; width: 1180px; height: 590px; background: #15171c; border-radius: 16px; opacity: 0; z-index: 13; overflow: hidden;
+  box-shadow: 0 40px 120px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.09); }
+.edh { height: 56px; display: flex; align-items: center; gap: 8px; padding: 0 22px; background: #1b1e24; border-bottom: 1px solid rgb(255 255 255 / 0.06); }
+.edh i { width: 12px; height: 12px; border-radius: 50%; background: #3a3f4b; }
+.edh .fn { margin-left: 14px; display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 650; color: var(--t1); }
+#edsave { margin-left: auto; font-size: 15px; font-weight: 650; color: var(--t2); display: flex; align-items: center; gap: 6px; }
+.edc { position: absolute; left: 0; top: 74px; width: 1180px; font-size: 15px; }
+.eln .no { width: 62px; text-align: right; padding-right: 22px; color: #4b5160; flex: none; }
+.eln .tx { position: relative; display: flex; align-items: center; }
+.cm { color: #8b93a3; }
+.fold { color: #6b7385; font-family: var(--sans); font-size: 16px; font-weight: 550; display: flex; align-items: center; gap: 8px; }
+.fold s { text-decoration: none; font-size: 13px; padding: 2px 8px; border-radius: 6px; background: rgb(255 255 255 / 0.06); color: #8b93a3; }
+.band { position: absolute; left: 8px; width: 1164px; border-radius: 8px; opacity: 0; }
+.band.amb { background: rgb(251 191 36 / 0.09); box-shadow: inset 3px 0 0 var(--amb); }
+.band.blu { background: rgb(10 132 255 / 0.15); box-shadow: inset 3px 0 0 var(--chi); }
+.etag { position: absolute; height: 32px; padding: 0 12px 0 9px; border-radius: 9px; font-size: 15px; font-weight: 750; display: flex; align-items: center; gap: 7px;
+  white-space: nowrap; opacity: 0; font-family: var(--sans); letter-spacing: -0.02em; }
+.etag svg { width: 16px; height: 16px; }
+.etag.amb { background: rgb(251 191 36 / 0.16); color: #ffd56b; }
+.etag.blu { background: rgb(10 132 255 / 0.22); color: #b4dcff; }
+.ecr { display: inline-block; width: 2px; height: 22px; background: #fff; margin-left: 1px; vertical-align: middle; }
+
+/* 형식 확인 카드 */
+#vc { left: 935px; top: 300px; width: 610px; background: #fff; border-radius: 20px; color: var(--ink); padding: 26px 30px 22px; opacity: 0; z-index: 14;
+  box-shadow: 0 30px 90px rgb(0 0 0 / 0.5); }
+.vct { display: flex; align-items: center; justify-content: space-between; height: 40px; margin-bottom: 8px; }
+.vct b { font-size: 24px; font-weight: 800; position: relative; }
+.vct b span { position: absolute; left: 0; top: 0; white-space: nowrap; }
+.vct .fnm { font-size: 15px; font-weight: 650; color: #555; background: #f3f3f3; border-radius: 8px; padding: 6px 10px; display: flex; align-items: center; gap: 8px; }
+.vrow { height: 58px; display: flex; align-items: center; gap: 16px; border-top: 1px solid #f0f0f0; }
+.vi { position: relative; width: 30px; height: 30px; flex: none; }
+.vi .spin { position: absolute; inset: 0; border-radius: 50%; border: 3px solid #e6e6e6; border-top-color: var(--c); }
+.vi .ok { position: absolute; inset: 0; border-radius: 50%; background: var(--ok); display: grid; place-items: center; color: #fff; opacity: 0; }
+.vi .ok svg { width: 16px; height: 16px; }
+.vrow b { font-size: 19px; font-weight: 700; width: 160px; flex: none; }
+.vrow code { font-family: var(--mono); font-size: 15px; color: #6e6e6e; letter-spacing: 0; white-space: nowrap; }
+.vft { margin-top: 8px; padding-top: 14px; border-top: 1px solid #f0f0f0; font-size: 16px; color: #8c8c8c; display: flex; align-items: center; gap: 8px; opacity: 0; }
+.vft svg { width: 18px; height: 18px; color: #c8281e; }
+
+/* 날아가는 값 / 파일 */
+.fly { position: absolute; left: 0; top: 0; max-width: 340px; overflow: hidden; height: 38px; padding: 0 12px; border-radius: 9px; background: #eaf3ff; box-shadow: inset 0 0 0 1.5px var(--chi), 0 10px 24px rgb(0 0 0 / 0.3);
+  color: #0a4fb0; font-size: 18px; font-weight: 750; display: flex; align-items: center; white-space: nowrap; opacity: 0; z-index: 16; }
+#fchip { left: 0; top: 0; height: 52px; padding: 0 18px 0 12px; border-radius: 13px; background: #fff; color: var(--ink); display: flex; align-items: center; gap: 10px;
+  font-size: 18px; font-weight: 700; box-shadow: 0 16px 40px rgb(0 0 0 / 0.45); opacity: 0; z-index: 15; white-space: nowrap; }
+.fic { width: 30px; height: 36px; border-radius: 5px; background: #eef5ff; box-shadow: inset 0 0 0 1.5px #9cc8f5; display: grid; place-items: end center; padding-bottom: 5px;
+  font-size: 9.5px; font-weight: 900; color: #0a5bd3; letter-spacing: 0; }
+
+/* 커서 */
+#cur { left: 0; top: 0; width: 30px; height: 38px; z-index: 20; opacity: 0; filter: drop-shadow(0 4px 8px rgb(0 0 0 / 0.5)); }
+#ring { left: 0; top: 0; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; border: 3px solid var(--chi); opacity: 0; z-index: 19; }
+
+/* 결과: 두 경로 → 같은 md */
+#cv { left: 0; top: 0; width: 1920px; height: 1080px; z-index: 8; }
+.src { position: absolute; left: 660px; width: 390px; background: #fff; border-radius: 20px; color: var(--ink); padding: 24px 26px; opacity: 0;
+  box-shadow: 0 24px 70px rgb(0 0 0 / 0.45); }
+.src .sh { display: flex; align-items: center; gap: 12px; font-size: 23px; font-weight: 800; letter-spacing: -0.03em; }
+.src .sh .si { width: 40px; height: 40px; border-radius: 12px; background: #eef5ff; color: var(--c); display: grid; place-items: center; }
+.src .ss { font-size: 15px; color: #8c8c8c; margin: 6px 0 0 52px; }
+.mini { margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
+.mini div { height: 38px; border: 1.5px solid #e6e6e6; border-radius: 9px; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 12px; font-size: 16px; white-space: nowrap; }
+.mini div i { font-style: normal; color: #9a9a9a; width: 52px; flex: none; }
+.mini div span { flex: 1; font-weight: 600; }
+.mini .tg { position: static; height: 24px; }
+.mini .tg.raw { background: #f1f1f3; color: #6e6e6e; padding: 0 9px; }
+.mini .ck { color: #1a7f37; font-weight: 700; gap: 8px; }
+.mini .ck svg { width: 16px; height: 16px; }
+#cvs { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+#cvs path { fill: none; stroke: var(--chi); stroke-width: 3; stroke-linecap: round; }
+#doc, .dghost { position: absolute; left: 1190px; top: 420px; width: 640px; height: 224px; border-radius: 16px; }
+#doc { background: #15171c; color: var(--t1); opacity: 0; box-shadow: 0 30px 90px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.09); }
+.dghost { opacity: 0; box-shadow: inset 0 0 0 2px var(--chi); background: rgb(10 132 255 / 0.05); }
+#doc .code { padding: 14px 0 0 26px; font-size: 16px; }
+#doc .ln { height: 33px; }
+#doc .row .p { width: 24px; }
+#same { left: 1590px; top: 425px; height: 46px; padding: 0 18px 0 12px; border-radius: 14px; background: var(--ok); color: #05210f; font-size: 19px; font-weight: 800;
+  display: flex; align-items: center; gap: 8px; opacity: 0; white-space: nowrap; box-shadow: 0 12px 30px rgb(34 197 94 / 0.3); }
+#same svg { width: 20px; height: 20px; }
+#flow { left: 1190px; top: 680px; display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+#flow .fp { height: 50px; padding: 0 20px; border-radius: 14px; font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 10px; opacity: 0;
+  background: rgb(255 255 255 / 0.06); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); }
+#flow .fa { width: 30px; height: 18px; opacity: 0; color: var(--t3); }
+#flow .fp.hl { background: rgb(10 132 255 / 0.16); box-shadow: inset 0 0 0 1.5px rgb(74 163 255 / 0.55); color: #d9ecff; }
+
+/* ───── ③ Jev 정규화 ───── */
+#nz { left: 650px; top: 146px; width: 1180px; height: 790px; background: #15171c; border-radius: 18px; color: var(--t1); opacity: 0; z-index: 12; overflow: hidden;
+  box-shadow: 0 40px 120px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.09); }
+.nzh { position: absolute; left: 0; top: 66px; width: 1180px; height: 30px; font-size: 14px; font-weight: 650; color: var(--t3); }
+.nzh span { position: absolute; top: 6px; white-space: nowrap; }
+.nr { position: absolute; left: 0; width: 1180px; }
+.nr::after { content: ''; position: absolute; left: 24px; right: 24px; bottom: 0; height: 1px; background: rgb(255 255 255 / 0.06); }
+.nr.ingrp::after { left: 132px; }
+.nr > div { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; }
+.nr > div > span { display: inline-block; }
+.nr .c1 { left: 28px; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; }
+.nr .c1 span { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 700; color: var(--t2); white-space: nowrap; }
+.nr .c1 span i { width: 10px; height: 10px; border-radius: 50%; }
+.nr .c1 small { font-size: 13px; font-weight: 600; color: var(--t3); padding-left: 19px; white-space: nowrap; }
+.nr .c2 { left: 132px; }
+.raw { max-width: 440px; font-size: 19px; font-weight: 550; line-height: 28px; color: #e8eaef; padding: 3px 11px; border-radius: 9px; background: rgb(255 255 255 / 0.06); }
+.raw b { font-weight: 650; border-radius: 5px; padding: 0 3px; margin: 0 -1px; }
+.nr .c3 { left: 586px; }
+.nr .c3 svg { width: 32px; height: 16px; color: var(--chi); }
+.nr .c4 { left: 632px; font-size: 19px; font-weight: 750; color: #fff; white-space: nowrap; letter-spacing: -0.03em; }
+.nr .c5 { left: 972px; }
+.nr .c5 span { font-family: var(--mono); font-size: 15px; font-weight: 700; color: #9fd0ff; background: rgb(10 132 255 / 0.18); border-radius: 7px; padding: 4px 8px; letter-spacing: 0; }
+.nr .c6 { left: 1052px; }
+.nr .c6 span { font-size: 14px; font-weight: 650; color: #aeb5c3; background: rgb(255 255 255 / 0.07); border-radius: 7px; padding: 5px 9px; white-space: nowrap; }
+.nr .c4 .keep { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 650; color: var(--t2); letter-spacing: -0.02em; }
+.nr .c4 .keep svg { width: 18px; height: 18px; color: var(--t3); }
+#nzgrp { position: absolute; left: 33px; width: 2px; border-radius: 2px; background: rgb(79 134 240 / 0.55); transform-origin: 50% 0; }
+#nzsum { position: absolute; left: 24px; right: 24px; bottom: 22px; height: 52px; display: flex; align-items: center; gap: 16px; opacity: 0; }
+#nzsum .ok { height: 46px; padding: 0 18px 0 12px; border-radius: 14px; background: var(--ok); color: #05210f; font-size: 19px; font-weight: 800; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+#nzsum .ok svg { width: 20px; height: 20px; }
+#nzsum .nt { font-size: 17px; font-weight: 600; color: var(--t2); white-space: nowrap; }
+.lg { position: absolute; left: 0; height: 34px; display: flex; align-items: center; gap: 12px; font-size: 21px; font-weight: 650; color: #c3c8d3; white-space: nowrap; }
+.lg i { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.lg b { font-weight: 800; color: #fff; width: 112px; }
+.lg small { font-size: 16px; color: var(--t3); font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="amb"></div>
+
+  <!-- 인트로 -->
+  <div id="intro">
+    <div class="ctr i-k" id="iK">JevRA · 경력 입력</div>
+    <div class="ctr i-t" id="iT">적은 그대로 받고, <em>표준 ID</em>로 맞춰요</div>
+    <div class="ctr i-s" id="iS">칸과 날짜 형식만 정해져 있어요. 내용은 평소 쓰던 말로 적어요</div>
+    <div class="ctr i-row">
+      <span class="ip" id="iP1">① 화면에서 입력</span>
+      <span class="io" id="iO">또는</span>
+      <span class="ip" id="iP2">② 템플릿 md</span>
+      <svg class="ia" id="iA" viewBox="0 0 46 24"><path d="M2 12h38M31 4l9 8-9 8" fill="none" stroke="#6b7385" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="ip" id="iP3"><span class="mdbadge">MD</span> 적은 그대로 md</span>
+      <svg class="ia" id="iA2" viewBox="0 0 46 24"><path d="M2 12h38M31 4l9 8-9 8" fill="none" stroke="#6b7385" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="ip res" id="iP4">③ Jev가 표준 ID로</span>
+    </div>
+  </div>
+
+  <!-- 브랜드 -->
+  <div id="brand" class="abs"><img class="knight" alt="">JevRA<span>경력 입력 · 정규화</span></div>
+
+  <!-- 캡션 ① -->
+  <div class="cap" id="capA">
+    <div class="lb">① 화면에서 입력</div>
+    <div class="tt">칸만 정해져 있고<br>내용은 자유롭게 적어요</div>
+    <div class="viz" id="vizA">
+      <div class="rule lock" style="top:6px"><span class="ri"><svg viewBox="0 0 20 20" width="20" height="20"><rect x="4" y="9" width="12" height="9" rx="2" fill="currentColor"/><path d="M7 9V6.5a3 3 0 016 0V9" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></span>섹션 · 열 이름 · 날짜 형식<em>고정</em></div>
+      <div class="rule add" style="top:70px"><span class="ri"><svg viewBox="0 0 20 20" width="20" height="20"><path d="M4 16l1-4 8.5-8.5a2.1 2.1 0 013 3L8 15l-4 1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></span>고객사 · 역할 · 기술 · 성과<em>자유롭게</em></div>
+    </div>
+    <div class="steps">
+      <div class="st"><span class="dot"><b>1</b></span><span class="sx">날짜만 YYYY-MM-DD 형식으로</span></div>
+      <div class="st"><span class="dot"><b>2</b></span><span class="sx">나머지는 평소 쓰던 말 그대로</span></div>
+      <div class="st"><span class="dot"><b>3</b></span><span class="sx">제출하면 적은 그대로 md 한 줄</span></div>
+    </div>
+  </div>
+
+  <!-- 캡션 ② -->
+  <div class="cap" id="capB">
+    <div class="lb">② 템플릿 md로 작성</div>
+    <div class="tt">형식째 내려받아<br>채워서 올려요</div>
+    <div class="viz" id="vizB">
+      <div class="rule lock" style="top:6px"><span class="ri"><svg viewBox="0 0 20 20" width="20" height="20"><rect x="4" y="9" width="12" height="9" rx="2" fill="currentColor"/><path d="M7 9V6.5a3 3 0 016 0V9" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></span>섹션 · 열 이름<em>고정</em></div>
+      <div class="rule add" style="top:70px"><span class="ri"><svg viewBox="0 0 20 20" width="20" height="20"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></span>내용은 행으로<em>추가 가능</em></div>
+    </div>
+    <div class="steps">
+      <div class="st"><span class="dot"><b>1</b></span><span class="sx">템플릿 내려받기</span></div>
+      <div class="st"><span class="dot"><b>2</b></span><span class="sx">열 이름은 두고 행만 채우기</span></div>
+      <div class="st"><span class="dot"><b>3</b></span><span class="sx">올리면 형식부터 확인해요</span></div>
+    </div>
+  </div>
+
+  <!-- 캡션 결과 -->
+  <div class="cap" id="capC">
+    <div class="lb">결과</div>
+    <div class="tt">어느 쪽으로 넣어도<br>같은 md가 돼요</div>
+    <div class="viz" id="vizC">
+      <div class="eq"><span>화면 입력</span><b>=</b><span>템플릿 업로드</span></div>
+    </div>
+    <div class="steps">
+      <div class="st"><span class="dot"><b>1</b></span><span class="sx">같은 내용이면 같은 md</span></div>
+      <div class="st"><span class="dot"><b>2</b></span><span class="sx">승인되면 Jev가 정규화해요</span></div>
+    </div>
+  </div>
+
+  <!-- 캡션 ③ Jev -->
+  <div class="cap" id="capD">
+    <div class="lb">③ Jev 정규화</div>
+    <div class="tt">적은 말 그대로를<br>표준 ID로 맞춰요</div>
+    <div class="viz" id="vizD">
+      <div class="vz-k">확신도에 따라</div>
+      <div class="lg" style="top:34px"><i style="background:#22c55e"></i><b>0.8 이상</b>바로 반영<small>프로젝트는 0.7</small></div>
+      <div class="lg" style="top:74px"><i style="background:#fbbf24"></i><b>0.5 ~ 0.8</b>HR 검토 · 1순위 제안</div>
+      <div class="lg" style="top:114px"><i style="background:#6b7385"></i><b>0.5 미만</b>HR 검토</div>
+    </div>
+    <div class="steps">
+      <div class="st"><span class="dot"><b>1</b></span><span class="sx">칸마다 표기를 하나씩 뽑아요</span></div>
+      <div class="st"><span class="dot"><b>2</b></span><span class="sx">표준 이름 · ID로 맞춰요</span></div>
+      <div class="st"><span class="dot"><b>3</b></span><span class="sx">애매하면 HR이 확인해요</span></div>
+    </div>
+  </div>
+
+  <!-- 앱 창 -->
+  <div id="win" class="abs">
+    <div class="wh abs"><b>경력 입력</b><span>작성 중</span></div>
+    <div id="tbar" class="abs">
+      <div class="tbt"><strong>경력 템플릿 (.md)</strong><p>바로 고치거나, 내려받은 md를 고쳐 다시 올려도 돼요.</p></div>
+      <div class="tbb">
+        <span class="btn" id="bDown"><svg viewBox="0 0 18 18"><path d="M9 2.5v9M5 8l4 4 4-4M3 15h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>템플릿 내려받기</span>
+        <span class="btn">내 경력 md로 내려받기</span>
+        <span class="btn" id="bUp"><svg viewBox="0 0 18 18"><path d="M9 12V3M5 6.5L9 2.5l4 4M3 15h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>md 파일 업로드</span>
+      </div>
+    </div>
+    <div class="nav abs"><span class="nk">입력 항목</span><span>프로필</span><span>경력 및 이력</span><span class="on">프로젝트 수행이력</span><span>보유역량 및 기술</span><span>자격 및 전문활동</span></div>
+    <div class="main abs">
+      <div class="mt abs">프로젝트 수행이력</div>
+      <div class="abs" id="mdetail">본인이 기술한 프로젝트별 수행역할·주요성과·활용기술 (역량 근거)</div>
+      <div class="abs" id="notice"><svg viewBox="0 0 18 18" width="16" height="16"><path d="M4 9.5l3.2 3.2L14 5.5" fill="none" stroke="#1a7f37" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>JevRA_경력_템플릿.md 반영 완료 · 1개 항목을 채웠어요. 내용을 확인하고 제출해 주세요.</div>
+      <div class="abs" id="card"><div class="eh abs"><b>프로젝트 1</b><span>접기 · 삭제</span></div></div>
+    </div>
+    <div class="ft abs"><p>제출하면 경력 전체(md)가 팀장에게 전송되고 ‘승인 대기’ 상태가 돼요</p><span class="btn">임시 저장</span><span class="btn pri" id="bSubmit">팀장에게 제출</span></div>
+    <div class="abs" id="wdim"></div>
+  </div>
+
+  <!-- 제출 md -->
+  <div id="ovclip" class="abs">
+    <div id="ov">
+      <div class="ovh"><span class="mdbadge">MD</span><b>경력기술서.md</b><em>제출하면 이 md가 팀장에게 전송돼요</em></div>
+      <div class="code">
+        <div class="ln h2">## 프로젝트 수행이력 [projects]</div>
+        <div class="ln row hdr"></div>
+        <div class="ln row div"></div>
+        <div class="ln row val"><span id="ovband"></span></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="dd" class="abs"><div class="ddh"></div><div class="ddo"></div><div class="ddo"></div><div class="ddo"></div></div>
+
+  <!-- 템플릿 편집기 -->
+  <div id="ed" class="abs">
+    <div class="edh"><i></i><i></i><i></i><span class="fn" id="edfn"><span class="mdbadge">MD</span>JevRA_경력_템플릿.md</span><span id="edsave">편집 중</span></div>
+    <div class="edc code" id="edc"></div>
+  </div>
+
+  <!-- 형식 확인 -->
+  <div id="vc" class="abs">
+    <div class="vct"><b><span id="vcT1">형식 확인 중…</span><span id="vcT2">형식 확인 완료</span>&nbsp;</b><span class="fnm"><span class="mdbadge">MD</span>JevRA_경력_템플릿.md</span></div>
+    <div class="vrow"><span class="vi"><span class="spin"></span><span class="ok"></span></span><b>템플릿 표시</b><code>&lt;!-- JevRA career template v1 --&gt;</code></div>
+    <div class="vrow"><span class="vi"><span class="spin"></span><span class="ok"></span></span><b>섹션 이름</b><code>## 프로젝트 수행이력 [projects]</code></div>
+    <div class="vrow"><span class="vi"><span class="spin"></span><span class="ok"></span></span><b>열 이름 · 개수</b><code>| 프로젝트명 | 고객사 | … |  9개 일치</code></div>
+    <div class="vrow"><span class="vi"><span class="spin"></span><span class="ok"></span></span><b>표 구분선</b><code>| --- | --- | … |</code></div>
+    <div class="vft"><svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="7.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6.3 6.3l5.4 5.4M11.7 6.3l-5.4 5.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>하나라도 다르면 입력창에 반영하지 않고 다시 작성하도록 안내해요</div>
+  </div>
+
+  <div id="fchip" class="abs"><span class="fic">MD</span>JevRA_경력_템플릿.md</div>
+  <div id="flies"></div>
+
+  <!-- 결과 -->
+  <div id="cv" class="abs">
+    <svg id="cvs"><path id="cp1" d="M1050 372 C1120 372 1120 470 1190 470"/><path id="cp2" d="M1050 722 C1120 722 1120 560 1190 560"/></svg>
+    <div class="src" id="s1" style="top:262px">
+      <div class="sh"><span class="si"><svg viewBox="0 0 20 20" width="20" height="20"><rect x="3" y="3.5" width="14" height="4" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="11" width="14" height="4" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></span>① 화면에서 입력</div>
+      <div class="ss">경력 입력 화면</div>
+      <div class="mini">
+        <div><i>고객사</i><span>토주공</span><span class="tg raw">적은 그대로</span></div>
+        <div><i>시작일</i><span>2020-02-11</span><span class="tg fmt"><svg viewBox="0 0 14 14"><path d="M3 7.5l2.6 2.6L11 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>형식</span></div>
+      </div>
+    </div>
+    <div class="src" id="s2" style="top:612px">
+      <div class="sh"><span class="si"><svg viewBox="0 0 20 20" width="20" height="20"><path d="M5 2.5h7l4 4v11H5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 2.5v4h4" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></span>② 템플릿 업로드</div>
+      <div class="ss">JevRA_경력_템플릿.md</div>
+      <div class="mini">
+        <div class="ck"><svg viewBox="0 0 14 14"><path d="M3 7.5l2.6 2.6L11 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>템플릿 표시 확인</div>
+        <div class="ck"><svg viewBox="0 0 14 14"><path d="M3 7.5l2.6 2.6L11 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>섹션 · 열 이름 일치</div>
+      </div>
+    </div>
+    <div class="dghost" id="g1"></div>
+    <div class="dghost" id="g2"></div>
+    <div id="doc">
+      <div class="ovh"><span class="mdbadge">MD</span><b>경력기술서.md</b></div>
+      <div class="code" id="doccode"></div>
+    </div>
+    <div id="same" class="abs"><svg viewBox="0 0 20 20"><path d="M4 10.5l4 4 8-9" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>두 경로 결과가 같아요</div>
+    <div id="flow" class="abs">
+      <span class="fp">팀장에게 제출</span>
+      <svg class="fa" viewBox="0 0 30 18"><path d="M2 9h22M17 3l7 6-7 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="fp">팀장 승인</span>
+      <svg class="fa" viewBox="0 0 30 18"><path d="M2 9h22M17 3l7 6-7 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="fp hl">Jev 정규화</span>
+    </div>
+  </div>
+
+  <!-- ③ Jev 정규화 -->
+  <div id="nz" class="abs">
+    <div class="ovh"><span class="mdbadge">MD</span><b>V284_경력기술서.md</b><em>적은 그대로 → 표준 ID</em></div>
+    <div class="nzh"><span style="left:28px">칸</span><span style="left:143px">적은 그대로</span><span style="left:632px">표준 이름</span><span style="left:972px">ID</span><span style="left:1052px">어떻게 달랐나</span></div>
+    <div id="nzrows"></div>
+    <div id="nzsum"><span class="ok"><svg viewBox="0 0 20 20"><path d="M4 10.5l4 4 8-9" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>표기 9개 → 표준 ID 9개</span><span class="nt">주요성과는 원문 그대로 보관해요</span></div>
+  </div>
+
+  <!-- 아웃트로 -->
+  <div id="outro">
+    <div class="ctr o-t" id="oT">형식은 입력할 때,<br><em>표기는 Jev가</em> 맞춰요</div>
+    <div class="ctr o-s" id="oS">토주공도, 그라파나도, 문장으로 쓴 역할도 같은 표준 ID로 모여요</div>
+    <div class="ctr o-chips">
+      <span class="o-chip"><span class="ic"><svg viewBox="0 0 20 20" width="20" height="20"><rect x="3" y="3" width="14" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M3 8h14M8 8v9" stroke="currentColor" stroke-width="1.9"/></svg></span>정해진 섹션 · 열 이름</span>
+      <span class="o-chip"><span class="ic"><svg viewBox="0 0 20 20" width="20" height="20"><path d="M4 10.5l4 4 8-9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>표기는 Jev가 표준 ID로</span>
+      <span class="o-chip"><span class="ic"><svg viewBox="0 0 20 20" width="20" height="20"><rect x="3" y="4.5" width="14" height="12.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M3 8.5h14M7 2.5v4M13 2.5v4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></span>날짜는 YYYY-MM-DD</span>
+    </div>
+  </div>
+
+  <svg id="cur" class="abs" viewBox="0 0 30 38"><path d="M2 2v29l7.6-7 5.2 11.4 5-2.2-5.1-11.2H25z" fill="#fff" stroke="#111" stroke-width="1.8" stroke-linejoin="round"/></svg>
+  <div id="ring" class="abs"></div>
+</div>
+
+<script>
+/* ================= 공용 ================= */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const lerp = (a, b, p) => a + (b - a) * p;
+const E = {
+  outCubic: p => 1 - (1 - p) ** 3,
+  inCubic: p => p ** 3,
+  outQuint: p => 1 - (1 - p) ** 5,
+  inOutCubic: p => (p < 0.5 ? 4 * p ** 3 : 1 - (-2 * p + 2) ** 3 / 2),
+  outBack: p => { const c1 = 1.5, c3 = c1 + 1; return 1 + c3 * (p - 1) ** 3 + c1 * (p - 1) ** 2; },
+};
+const f2 = v => v.toFixed(2), f4 = v => v.toFixed(4);
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const mix = (a, b, p) => `rgb(${a.map((v, i) => Math.round(lerp(v, b[i], p))).join(' ')})`;
+const qb = (a, c, b, p) => (1 - p) * (1 - p) * a + 2 * (1 - p) * p * c + p * p * b;
+const fade = (t, a, b, c, d) => Math.min(E.outCubic(seg(t, a, b)), 1 - E.inOutCubic(seg(t, c, d)));
+const bump = (t, c, d = 0.22) => (t >= c && t <= c + d ? Math.sin(Math.PI * (t - c) / d) : 0);
+function show(el, o, tf) {
+  el.style.opacity = f4(clamp(o));
+  el.style.visibility = o > 0.002 ? 'visible' : 'hidden';
+  if (tf !== undefined) el.style.transform = tf;
+}
+const CHECK = '<svg viewBox="0 0 14 14"><path d="M3 7.5l2.6 2.6L11 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const CHECKW = '<svg viewBox="0 0 18 18" width="18" height="18"><path d="M4 9.5l3.4 3.4L14 5.8" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const LOCK = '<svg viewBox="0 0 20 20"><rect x="4" y="9" width="12" height="9" rx="2" fill="currentColor"/><path d="M7 9V6.5a3 3 0 016 0V9" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>';
+
+/* ================= 데이터 (실제 앱 열 이름) ================= */
+/* 실제 행: V284 · 최근 5년 · 64줄 (ai/data/generated/V284.md). 시작·종료일만 화면 형식(YYYY-MM-DD)으로 */
+const ROLE = '프로젝트 전체 일정과 인력을 관리하며 고객 보고를 맡은 BA담당 역할 수행';
+const COLS = [
+  { h: '프로젝트명', v: '20년 [한국토지주택공사] 공공 데이터 연계 구축', w: 250, k: 'proj', clip: 1 },
+  { h: '도메인', v: '공공기관', w: 62, k: 'dom' },
+  { h: '고객사', v: '토주공', w: 50, k: 'comp' },
+  { h: '수행 역할', v: ROLE, w: 206, k: 'role', clip: 1 },
+  { h: '시작일', v: '2020-02-11', w: 96, k: 'start' },
+  { h: '프로젝트 사용 기술', v: 'Kafka, 그라파나, 깃, linux, 엔진엑스', w: 206, k: 'skill', clip: 1 },
+  { h: '…', v: '…', w: 20 },
+];
+const FIELDS = [
+  { k: 'proj', label: '프로젝트', col: 0, row: 0, span: 2, ph: '프로젝트명', val: COLS[0].v },
+  { k: 'comp', label: '고객사', col: 2, row: 0, ph: '고객사명', val: '토주공' },
+  { k: 'dom', label: '도메인', col: 0, row: 1, ph: '산업·업무 도메인', val: '공공기관' },
+  { k: 'start', label: '시작일', col: 1, row: 1, ph: 'YYYY-MM-DD', val: '2020-02-11', tag: 'fmt' },
+  { k: 'end', label: '종료일', col: 2, row: 1, ph: 'YYYY-MM-DD', val: '2020-12-14', tag: 'fmt' },
+  { k: 'role', label: '수행역할', col: 0, row: 2, span: 3, ph: '프로젝트 내 역할', val: ROLE },
+  { k: 'skill', label: '보유기술 (활용 기술)', col: 0, row: 3, span: 2, ph: '활용 기술명 (쉼표로 구분)', val: COLS[5].v },
+  { k: 'cover', label: '고객 커버 범위', col: 2, row: 3, ph: '고객 커버 범위', val: '' },
+  { k: 'perf', label: '주요성과', col: 0, row: 4, span: 3, ph: '수행 내용 및 주요 성과', val: '데이터 처리 시간 20% 단축, 다양한 공공 데이터 통합 성공' },
+];
+
+/* ================= 시간표 (초) ================= */
+const T = { TOTAL: 46.0 };
+// ① 화면 입력
+const PRE = new Set(['proj', 'dom', 'cover']);
+const TYPE = { start: [5.6, 6.05], end: [6.5, 6.95], comp: [7.45, 7.8], role: [8.3, 9.7], skill: [10.2, 11.0], perf: [11.5, 12.25] };
+const SETA = Object.fromEntries(Object.entries(TYPE).map(([k, [, b]]) => [k, b + 0.02]));
+const TAGA = { start: 6.1, end: 7.0 };
+const FOCUS = { start: [5.45, 6.3], end: [6.37, 7.25], comp: [7.32, 8.1], role: [8.17, 9.95], skill: [10.07, 11.3], perf: [11.37, 12.4] };
+const DDS = [];   // v3: 표준 목록에서 고르지 않고 적은 그대로 둔다
+const SUBMIT = 12.7, OV_IN = [12.85, 13.35], FLY0 = 13.45, OV_OUT = [15.15, 15.55];
+const RESET = [15.25, 15.65];
+// ② 템플릿
+const DOWN = 16.25, ED_IN = [16.45, 17.0], BAND1 = 17.45, BAND2 = 17.9, ROWTAG = 18.35, TYPE_B = [18.6, 20.3], SAVED = 20.45;
+const CHIP2 = 20.5, ED_OUT = [20.65, 21.0], UP = 21.2, CHIP_FLY = [21.25, 21.8];
+const VC = [21.95, 22.25, 24.25, 24.55], CHECKS = [22.45, 22.8, 23.15, 23.5], VC_DONE = 23.65, VC_FT = 23.75;
+const NOTICE = 24.45, FILLB = 24.6;
+// 결과 · 마무리
+const WIN_OUT = [26.2, 26.7], CV_OUT = [30.8, 31.2];
+// ③ Jev 정규화
+const NZ_IN = 31.0, NZ_OUT = [41.2, 41.6], RAW0 = 31.6, RAWD = 0.17, MAP0 = 33.9, MAPD = 0.38, SUM = 37.75;
+const OUTRO = 41.7;
+
+/* ================= DOM 구성 ================= */
+const card = $('#card');
+FIELDS.forEach(f => {
+  const span = f.span || 1, w = 281 * span + 16 * (span - 1);
+  const el = document.createElement('div');
+  el.className = 'fld';
+  el.style.left = `${22 + f.col * 297}px`; el.style.top = `${46 + f.row * 78}px`; el.style.width = `${w}px`;
+  el.innerHTML = `<label>${f.label}</label><div class="inp" style="width:${w}px"><span class="ph">${f.ph}</span><span class="v"></span><span class="cr"></span>${
+    f.tag ? `<span class="tg ${f.tag}">${CHECK}${f.tag === 'std' ? '표준' : '형식'}</span>` : ''}</div>`;
+  card.appendChild(el);
+  Object.assign(f, { el, inp: $('.inp', el), ph_: $('.ph', el), v: $('.v', el), cr: $('.cr', el), tg: $('.tg', el) });
+});
+
+function fillRow(row, cells, cls) {
+  row.insertAdjacentHTML('beforeend', cells.map(c => `<span class="p">|</span><span class="c${c.clip ? ' clip' : ''}" style="width:${c.w}px">${c.t}</span>`).join('') + '<span class="p">|</span>');
+  return $$('.c', row);
+}
+const ovHdr = fillRow($('#ov .row.hdr'), COLS.map(c => ({ w: c.w, t: c.h })));
+fillRow($('#ov .row.div'), COLS.map(c => ({ w: c.w, t: '---' })));
+const ovVal = fillRow($('#ov .row.val'), COLS.map(c => ({ w: c.w, t: c.v, clip: c.clip })));
+
+// 편집기 줄
+const ED_LINES = [
+  { h: '<span class="cm">&lt;!-- JevRA career template v1 --&gt;</span>', id: 'l1' },
+  { h: '<span class="h2"># JevRA 경력 템플릿</span>' },
+  { h: '<span style="color:#c9ced8;font-family:var(--sans);font-size:17px">표의 열 이름과 섹션을 유지해 주세요. 행은 추가할 수 있습니다.</span>' },
+  { h: '' },
+  { h: '<span class="fold">▸ ## 프로필 · 직무 및 스킬셋 · 핵심역량 · 보유기술 <s>4개 섹션 접음</s></span>' },
+  { h: '' },
+  { h: '<span class="h2">## 프로젝트 수행이력 [projects]</span>', id: 'l7' },
+  { row: 'hdr' },
+  { row: 'div' },
+  { row: 'val' },
+  { h: '', id: 'l11' },
+  { h: '<span class="fold">▸ ## 발령 이력 · 자격증 · 전문가 활동 · 포상 <s>4개 섹션 접음</s></span>' },
+];
+const edc = $('#edc');
+let edVal = [];
+ED_LINES.forEach((L, i) => {
+  const d = document.createElement('div');
+  d.className = `ln eln${L.row ? ` row ${L.row}` : ''}`;
+  d.innerHTML = `<span class="no">${i + 1}</span>`;
+  if (L.row) {
+    const cells = fillRow(d, COLS.map(c => ({ w: c.w, t: L.row === 'hdr' ? c.h : L.row === 'div' ? '---' : (c.k ? '' : '…'), clip: L.row === 'val' && c.clip })));
+    if (L.row === 'val') edVal = cells;
+  } else d.insertAdjacentHTML('beforeend', `<span class="tx">${L.h}</span>`);
+  edc.appendChild(d);
+});
+// 강조 띠와 꼬리표
+edc.insertAdjacentHTML('afterbegin', `
+  <div class="band amb" id="bd1" style="top:2px;height:36px"></div>
+  <div class="band amb" id="bd2" style="top:${6 * 40 + 2}px;height:${3 * 40 - 4}px"></div>
+  <div class="band blu" id="bd3" style="top:${9 * 40 + 2}px;height:36px"></div>`);
+edc.insertAdjacentHTML('beforeend', `
+  <div class="etag amb" id="tg1" style="left:470px;top:4px">${LOCK}템플릿 표시 · 그대로 둬요</div>
+  <div class="etag amb" id="tg2" style="left:430px;top:${6 * 40 + 4}px">${LOCK}섹션 · 열 이름 고정</div>
+  <div class="etag blu" id="tg3" style="left:84px;top:${10 * 40 + 4}px"><svg viewBox="0 0 16 16"><path d="M8 13V3M4 7l4-4 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>이 행만 채워요 · 행은 더 추가할 수 있어요</div>`);
+const edCaret = document.createElement('span'); edCaret.className = 'ecr';
+
+// 결과 문서
+const DOC = [
+  { h: '<span class="h2">## 프로젝트 수행이력 [projects]</span>' },
+  { cells: [['프로젝트명', 210], ['고객사', 56], ['수행 역할', 170], ['…', 22]], cls: 'hdr' },
+  { cells: [['---', 210], ['---', 56], ['---', 170], ['---', 22]], cls: 'div' },
+  { cells: [[COLS[0].v, 210, 1], ['토주공', 56], [ROLE, 170, 1], ['…', 22]], cls: 'val' },
+];
+const docc = $('#doccode');
+DOC.forEach(L => {
+  const d = document.createElement('div');
+  d.className = `ln${L.cells ? ` row ${L.cls}` : ''}`;
+  if (L.cells) fillRow(d, L.cells.map(([t, w, clip]) => ({ t, w, clip })));
+  else d.innerHTML = L.h;
+  docc.appendChild(d);
+});
+
+// ③ Jev 정규화 표: V284 64줄 실제 표기 → 표준 ID (정답 세트 gold_normalize.jsonl 기준)
+const NZ = [
+  { cat: '프로젝트', c: '#d5d9e2', raw: COLS[0].v, std: '한국토지주택공사 공공 데이터 연계 구축', id: 'P0320', kd: '연도 · 순서', h: 58 },
+  { cat: '고객사', c: '#9b7bff', raw: '토주공', std: '한국토지주택공사', id: 'C19', kd: '줄임말', h: 58 },
+  { cat: '수행 역할', c: '#2dd4bf', raw: ROLE.replace('BA담당', '<b>BA담당</b>'), std: 'BA', id: 'R04', kd: '문장 속 역할', h: 88 },
+  { cat: '기술', sub: '한 칸에서 5개', grp: 1, c: '#4f86f0', raw: 'Kafka', std: 'Apache Kafka', id: 'S443', kd: '줄인 이름', h: 50 },
+  { grp: 1, raw: '그라파나', std: 'Grafana', id: 'S411', kd: '한글 표기', h: 50 },
+  { grp: 1, raw: '깃', std: 'Git', id: 'S299', kd: '한글 표기', h: 50 },
+  { grp: 1, raw: 'linux', std: 'Linux', id: 'S270', kd: '대소문자', h: 50 },
+  { raw: '엔진엑스', std: 'NGINX', id: 'S433', kd: '한글 표기', h: 50 },
+  { cat: '도메인', c: '#8a90a0', raw: '공공기관', std: '공공', id: 'D06', kd: '다른 이름', h: 54 },
+  { cat: '주요성과', c: '#6b7385', raw: '데이터 처리 시간 20% 단축<br>다양한 공공 데이터 통합 성공', keep: 1, h: 88 },
+];
+{
+  const ARR = '<svg viewBox="0 0 32 16"><path d="M2 8h24M20 3l6 5-6 5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const DOCI = '<svg viewBox="0 0 18 18"><path d="M4.5 2h6l3.5 3.5V16h-9.5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M7 9.5h5M7 12.5h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>';
+  const box = $('#nzrows');
+  let y = 100;
+  NZ.forEach(r => {
+    const el = document.createElement('div');
+    el.className = `nr${r.grp ? ' ingrp' : ''}`;
+    el.style.top = `${y}px`; el.style.height = `${r.h}px`;
+    el.innerHTML = `<div class="c1">${r.cat ? `<span><i style="background:${r.c}"></i>${r.cat}</span>${r.sub ? `<small>${r.sub}</small>` : ''}` : ''}</div>`
+      + `<div class="c2"><span class="raw">${r.raw}</span></div>`
+      + (r.keep ? `<div class="c4"><span class="keep">${DOCI}원문 그대로 보관</span></div>`
+        : `<div class="c3">${ARR}</div><div class="c4"><span>${r.std}</span></div><div class="c5"><span>${r.id}</span></div><div class="c6"><span>${r.kd}</span></div>`);
+    box.appendChild(el);
+    r.el = el; r.y = y;
+    r.$ = { raw: $('.raw', el), b: $('.raw b', el), ar: $('.c3', el), sd: $('.c4 > span', el), id: $('.c5 span', el), kd: $('.c6 span', el), keep: $('.keep', el) };
+    y += r.h;
+  });
+  const g0 = NZ[3], g1 = NZ[7];
+  box.insertAdjacentHTML('beforeend', `<div id="nzgrp" style="top:${g0.y + 44}px;height:${g1.y + g1.h / 2 - g0.y - 44}px"></div>`);
+}
+
+// 날아가는 값
+const flies = $('#flies');
+const FLY = COLS.filter(c => c.k).map(c => {
+  const el = document.createElement('div'); el.className = 'fly'; el.textContent = c.v; flies.appendChild(el);
+  return { c, el };
+});
+
+/* ================= 위치 측정 ================= */
+let M = {};
+function R(el) {
+  const s = $('#stage').getBoundingClientRect(), r = el.getBoundingClientRect(), k = s.width / 1920;
+  const o = { x: (r.left - s.left) / k, y: (r.top - s.top) / k, w: r.width / k, h: r.height / k };
+  o.cx = o.x + o.w / 2; o.cy = o.y + o.h / 2;
+  return o;
+}
+const F = k => FIELDS.find(f => f.k === k);
+let WP = [], CLICKS = [];
+function measure() {
+  FIELDS.forEach(f => { f.r = R(f.inp); });
+  M.bDown = R($('#bDown')); M.bUp = R($('#bUp')); M.bSubmit = R($('#bSubmit'));
+  M.ovVal = ovVal.map(R);
+  M.edfn = R($('#edfn'));
+  M.fchip = R($('#fchip'));
+  FLY.forEach(o => { o.w = R(o.el).w; });
+  // 커서 경로 (긴 칸은 글자가 닿지 않는 오른쪽 끝을 누름)
+  const at = (r, fx = 0.62, fy = 0.58) => [r.x + r.w * fx, r.y + r.h * fy];
+  const [sx, sy] = at(F('start').r, 0.78), [ex, ey] = at(F('end').r, 0.78), [cx, cy] = at(F('comp').r, 0.7);
+  const [rx, ry] = at(F('role').r, 0.93), [kx, ky] = at(F('skill').r, 0.9), [px, py] = at(F('perf').r, 0.93);
+  const [ux, uy] = at(M.bSubmit, 0.55), [bdx, bdy] = at(M.bDown, 0.5), [bux, buy] = at(M.bUp, 0.5);
+  WP = [
+    [5.0, 1610, 1010], [5.38, sx, sy], [6.2, sx, sy], [6.35, ex, ey], [7.05, ex, ey], [7.3, cx, cy], [7.95, cx, cy],
+    [8.15, rx, ry], [9.85, rx, ry], [10.05, kx, ky], [11.15, kx, ky], [11.35, px, py], [12.3, px, py],
+    [12.62, ux, uy], [13.5, ux, uy],
+    [15.75, 1600, 1010], [16.2, bdx, bdy], [16.9, bdx, bdy],
+    [20.6, 1600, 1010], [21.1, bux, buy], [22.3, bux, buy],
+  ];
+  CLICKS = [5.42, 6.37, 7.32, 8.17, 10.07, 11.37, SUBMIT, DOWN, UP];
+}
+function cursorAt(t) {
+  if (t <= WP[0][0]) return [WP[0][1], WP[0][2]];
+  for (let i = 0; i < WP.length - 1; i++) {
+    const [a, ax, ay] = WP[i], [b, bx, by] = WP[i + 1];
+    if (t >= a && t <= b) { const p = E.inOutCubic(seg(t, a, b)); return [lerp(ax, bx, p), lerp(ay, by, p)]; }
+  }
+  const L = WP[WP.length - 1]; return [L[1], L[2]];
+}
+
+/* ================= 그리기 ================= */
+const C = { pend: hex('#3a3f4b'), act: hex('#0a84ff'), done: hex('#22c55e'), tp: hex('#5d6576'), ta: hex('#ffffff'), td: hex('#aeb5c3') };
+function steps(cap, times, t) {
+  $$('.st', cap).forEach((st, i) => {
+    const a = E.outCubic(seg(t, times[i], times[i] + 0.3)), d = E.outCubic(seg(t, times[i + 1], times[i + 1] + 0.3));
+    const dot = $('.dot', st);
+    if (!dot.querySelector('svg')) dot.insertAdjacentHTML('beforeend', CHECKW);
+    dot.style.background = d > 0 ? mix(C.act, C.done, d) : `rgb(10 132 255 / ${f4(a)})`;
+    dot.style.boxShadow = `inset 0 0 0 2px ${a < 1 ? mix(C.pend, C.act, a) : 'transparent'}`;
+    $('b', dot).style.opacity = f4(1 - d); $('b', dot).style.color = mix(hex('#6b7385'), hex('#ffffff'), a);
+    $('svg', dot).style.opacity = f4(d);
+    $('.sx', st).style.color = d > 0 ? mix(C.ta, C.td, d) : mix(C.tp, C.ta, a);
+  });
+}
+function cap(el, a, b, t) {
+  const o = fade(t, a, a + 0.45, b, b + 0.35);
+  show(el, o, `translateY(${f2((1 - E.outCubic(seg(t, a, a + 0.6))) * 18)}px)`);
+  return o;
+}
+
+function fstate(f, i, t) {
+  let txt = '', op = 1, tag = 0, focus = 0, caret = 0, flash = 0;
+  if (t < RESET[1]) {
+    if (PRE.has(f.k)) { txt = f.val; tag = 1; }
+    else {
+      const set = SETA[f.k];
+      if (t >= set) { txt = f.val; flash = 1 - seg(t, set, set + 0.7); }
+      else if (TYPE[f.k]) { const [a, b, s] = TYPE[f.k]; const src = s || f.val; txt = src.slice(0, Math.floor(seg(t, a, b) * src.length + 1e-6)); }
+      if (TAGA[f.k]) tag = E.outBack(seg(t, TAGA[f.k], TAGA[f.k] + 0.3));
+    }
+    const fc = FOCUS[f.k];
+    if (fc) { focus = fade(t, fc[0], fc[0] + 0.12, fc[1], fc[1] + 0.15); if (t >= fc[0] && t < fc[1]) caret = (TYPE[f.k] && t >= TYPE[f.k][0] && t <= TYPE[f.k][1] + 0.1) ? 1 : ((t * 1.8) % 1 < 0.6 ? 1 : 0); }
+    op = 1 - seg(t, RESET[0], RESET[1]);
+  } else {
+    const a = FILLB + i * 0.09;
+    txt = t >= a ? f.val : '';
+    op = E.outCubic(seg(t, a, a + 0.3));
+    tag = f.tag ? E.outBack(seg(t, a + 0.15, a + 0.45)) : 0;
+    flash = t >= a ? 1 - seg(t, a, a + 0.8) : 0;
+  }
+  return { txt, op, tag, focus, caret, flash };
+}
+
+let ddKey = '';
+function render(t) {
+  /* 인트로 */
+  const iout = E.inOutCubic(seg(t, 3.9, 4.4));
+  const iin = (el, a, d = 26) => show(el, E.outCubic(seg(t, a, a + 0.5)) * (1 - iout), `translateY(${f2((1 - E.outCubic(seg(t, a, a + 0.6))) * d - iout * 24)}px)`);
+  iin($('#iK'), 0.15); iin($('#iT'), 0.3); iin($('#iS'), 0.7);
+  iin($('#iP1'), 1.5, 14); iin($('#iO'), 1.68, 14); iin($('#iP2'), 1.82, 14); iin($('#iA'), 2.05, 0); iin($('#iP3'), 2.2, 14); iin($('#iA2'), 2.45, 0); iin($('#iP4'), 2.6, 14);
+  show($('#intro'), t < 4.5 ? 1 : 0);
+
+  /* 브랜드 */
+  show($('#brand'), fade(t, 4.4, 4.9, NZ_OUT[0], NZ_OUT[1]));
+
+  /* 캡션 */
+  const oA = cap($('#capA'), 4.5, 15.0, t), oB = cap($('#capB'), 15.35, 26.25, t), oC = cap($('#capC'), 26.65, CV_OUT[0], t);
+  if (oA > 0) {
+    steps($('#capA'), [4.9, 7.1, 12.4, 14.6], t);
+$$('#vizA .rule').forEach((r, i) => { const a = [5.3, 7.2][i]; show(r, E.outCubic(seg(t, a, a + 0.35)), `translateX(${f2((1 - E.outCubic(seg(t, a, a + 0.4))) * -14)}px)`); });
+  }
+  if (oB > 0) {
+    steps($('#capB'), [15.6, 17.3, 20.65, 25.4], t);
+    $$('#vizB .rule').forEach((r, i) => { const a = [17.45, 18.3][i]; show(r, E.outCubic(seg(t, a, a + 0.35)), `translateX(${f2((1 - E.outCubic(seg(t, a, a + 0.4))) * -14)}px)`); });
+  }
+  if (oC > 0) {
+    steps($('#capC'), [28.75, 29.05, 29.6, 29.9], t);
+    show($('#vizC .eq'), E.outCubic(seg(t, 27.1, 27.5)));
+    // 두 번째 줄은 활성 없이 바로 완료 표시
+    $$('#capC .st').forEach((st, i) => show(st, E.outCubic(seg(t, [28.6, 29.45][i], [28.6, 29.45][i] + 0.35))));
+  }
+
+  const oD = cap($('#capD'), NZ_IN + 0.05, NZ_OUT[0], t);
+  if (oD > 0) {
+    steps($('#capD'), [31.5, MAP0 - 0.15, SUM - 0.05, 40.3], t);
+    show($('#vizD .vz-k'), E.outCubic(seg(t, SUM - 0.1, SUM + 0.2)));
+    $$('#vizD .lg').forEach((r, i) => { const a = SUM + i * 0.14; show(r, E.outCubic(seg(t, a, a + 0.35)), `translateX(${f2((1 - E.outCubic(seg(t, a, a + 0.4))) * -14)}px)`); });
+  }
+
+  /* 앱 창 */
+  const wIn = E.outCubic(seg(t, 4.4, 5.0)), wOut = E.inOutCubic(seg(t, WIN_OUT[0], WIN_OUT[1]));
+  show($('#win'), wIn * (1 - wOut), `translateY(${f2((1 - wIn) * 34)}px) scale(${f4(1 - 0.03 * wOut)})`);
+  if (t < WIN_OUT[1] + 0.05) {
+    FIELDS.forEach((f, i) => {
+      const s = fstate(f, i, t);
+      if (f.v.textContent !== s.txt) f.v.textContent = s.txt;
+      f.v.style.opacity = f4(s.op);
+      f.ph_.style.opacity = f4(s.txt ? 1 - s.op : 1);
+      f.cr.style.opacity = s.caret ? '1' : '0';
+      if (f.tg) show(f.tg, s.tag * s.op, `scale(${f4(0.7 + 0.3 * clamp(s.tag, 0, 1.2))})`);
+      f.inp.style.borderColor = mix(hex('#e0e0e0'), hex('#0a84ff'), s.focus);
+      f.inp.style.boxShadow = `0 0 0 ${f2(4 * s.focus)}px rgb(10 132 255 / 0.18)`;
+      f.inp.style.background = mix(hex('#ffffff'), hex('#e3f0ff'), s.flash * 0.9);
+    });
+    // 템플릿 막대 강조, 버튼 눌림
+    const g = Math.max(fade(t, 15.6, 15.9, 16.6, 16.9), fade(t, 20.75, 21.0, 21.6, 21.9));
+    $('#tbar').style.boxShadow = `0 0 0 ${f2(3 * g)}px rgb(251 191 36 / ${f4(0.9 * g)}), 0 0 ${f2(30 * g)}px rgb(251 191 36 / ${f4(0.25 * g)})`;
+    $('#bDown').style.transform = `scale(${f4(1 - 0.05 * bump(t, DOWN))})`;
+    $('#bUp').style.transform = `scale(${f4(1 - 0.05 * bump(t, UP))})`;
+    $('#bSubmit').style.transform = `scale(${f4(1 - 0.05 * bump(t, SUBMIT))})`;
+    show($('#wdim'), fade(t, VC[0] - 0.05, VC[1], VC[2], VC[3]));
+    const nt = fade(t, NOTICE, NOTICE + 0.3, WIN_OUT[0], WIN_OUT[1]);
+    show($('#notice'), nt, `translateY(${f2((1 - E.outCubic(seg(t, NOTICE, NOTICE + 0.35))) * -6)}px)`);
+    $('#mdetail').style.opacity = f4(1 - nt);
+  }
+
+  /* 표준 목록 */
+  const d = DDS.find(x => t >= x.a && t <= x.b + 0.16);
+  if (d) {
+    const dd = $('#dd'), r = F(d.k).r;
+    if (ddKey !== d.k) {
+      ddKey = d.k;
+      $('.ddh', dd).textContent = d.hd;
+      $$('.ddo', dd).forEach((o, i) => { const n = d.opts[i]; o.innerHTML = `<span>${d.m && n.startsWith(d.m) ? `<b>${d.m}</b>${n.slice(d.m.length)}` : n}</span><em>표준</em>`; });
+    }
+    dd.style.left = `${f2(r.x)}px`; dd.style.top = `${f2(r.y + r.h + 6)}px`;
+    show(dd, fade(t, d.a, d.a + 0.16, d.b, d.b + 0.14), `translateY(${f2((1 - E.outCubic(seg(t, d.a, d.a + 0.22))) * -8)}px)`);
+    $$('.ddo', dd).forEach((o, i) => { o.style.background = i === 0 ? `rgb(10 132 255 / ${f4(0.12 * seg(t, d.hv, d.hv + 0.12))})` : 'transparent'; });
+  } else show($('#dd'), 0);
+
+  /* 제출 md (①) */
+  const ovp = E.outCubic(seg(t, OV_IN[0], OV_IN[1])), ovh = E.inCubic(seg(t, OV_OUT[0], OV_OUT[1]));
+  show($('#ov'), ovp * (1 - ovh), `translateY(${f2((1 - ovp) * 320 + ovh * 320)}px)`);
+  FLY.forEach((o, i) => {
+    const a = FLY0 + i * 0.09, p = E.inOutCubic(seg(t, a, a + 0.8));
+    const f = F(o.c.k), s = f.r, e = M.ovVal[COLS.indexOf(o.c)];
+    const sx = s.x + 2, sy = s.cy, ex = e.x - 12, ey = e.cy;
+    const x = lerp(sx, ex, p), y = qb(sy, Math.min(sy, ey) - 110, ey, p);
+    show(o.el, fade(t, a, a + 0.1, a + 0.72, a + 0.9), `translate(${f2(x)}px, ${f2(y - 19)}px) scale(${f4(lerp(1, 0.94, p))})`);
+    ovVal[COLS.indexOf(o.c)].style.opacity = f4(seg(t, a + 0.68, a + 0.9));
+  });
+  ovVal[COLS.length - 1].style.opacity = f4(seg(t, 14.35, 14.6));
+  show($('#ovband'), fade(t, 14.5, 14.8, 30, 31));
+
+  /* 템플릿 편집기 (②) */
+  const ein = E.outQuint(seg(t, ED_IN[0], ED_IN[1])), eout = E.inCubic(seg(t, ED_OUT[0], ED_OUT[1]));
+  const edx = (1 - ein) * 1320 + eout * 1320;
+  show($('#ed'), t >= ED_IN[0] && t <= ED_OUT[1] ? 1 : 0, `translateX(${f2(edx)}px)`);
+  if (t > ED_IN[0] - 0.1 && t < ED_OUT[1] + 0.1) {
+    show($('#bd1'), E.outCubic(seg(t, BAND1, BAND1 + 0.3))); show($('#tg1'), E.outCubic(seg(t, BAND1 + 0.1, BAND1 + 0.4)), `translateX(${f2((1 - E.outCubic(seg(t, BAND1 + 0.1, BAND1 + 0.45))) * -10)}px)`);
+    show($('#bd2'), E.outCubic(seg(t, BAND2, BAND2 + 0.3))); show($('#tg2'), E.outCubic(seg(t, BAND2 + 0.1, BAND2 + 0.4)), `translateX(${f2((1 - E.outCubic(seg(t, BAND2 + 0.1, BAND2 + 0.45))) * -10)}px)`);
+    show($('#bd3'), E.outCubic(seg(t, ROWTAG, ROWTAG + 0.3))); show($('#tg3'), E.outCubic(seg(t, ROWTAG + 0.1, ROWTAG + 0.4)), `translateY(${f2((1 - E.outCubic(seg(t, ROWTAG + 0.1, ROWTAG + 0.45))) * 8)}px)`);
+    // 행 채우기: 칸마다 적은 그대로 들어감
+    COLS.forEach((c, i) => {
+      if (!c.k) return;
+      const a = TYPE_B[0] + i * 0.26, txt = t >= a ? c.v : '';
+      if (edVal[i].textContent !== txt) edVal[i].textContent = txt;
+      edVal[i].style.background = `rgb(10 132 255 / ${f4(t >= a ? 0.32 * (1 - seg(t, a, a + 0.55)) : 0)})`;
+    });
+    const sv = t >= SAVED;
+    const key = sv ? 's' : 'e';
+    if ($('#edsave').dataset.k !== key) { $('#edsave').dataset.k = key; $('#edsave').innerHTML = sv ? `<span style="color:#22c55e;display:flex">${CHECK.replace('viewBox', 'width="15" height="15" viewBox')}</span><span style="color:#b6f0c8">저장됨</span>` : '편집 중'; }
+  }
+
+  /* 파일 조각 */
+  const fc = $('#fchip'), fw = M.fchip.w, fh = M.fchip.h;
+  let fo = 0, fx = 0, fy = 0, fs = 1;
+  if (t >= DOWN + 0.08 && t < ED_IN[1] + 0.2) {
+    const pop = E.outBack(seg(t, DOWN + 0.08, DOWN + 0.3)), p = E.inOutCubic(seg(t, ED_IN[0], ED_IN[1] - 0.02));
+    const tx = M.edfn.x + M.edfn.w / 2, ty = M.edfn.cy;
+    fx = lerp(M.bDown.cx, tx, p); fy = qb(M.bDown.cy + 46, M.bDown.cy + 40, ty, p);
+    fs = lerp(0.6 + 0.4 * pop, 0.9, p); fo = E.outCubic(seg(t, DOWN + 0.08, DOWN + 0.2)) * (1 - seg(t, ED_IN[1] - 0.08, ED_IN[1] + 0.12));
+  } else if (t >= CHIP2 && t < CHIP_FLY[1] + 0.25) {
+    const pop = E.outBack(seg(t, CHIP2, CHIP2 + 0.25)), p = E.inOutCubic(seg(t, CHIP_FLY[0], CHIP_FLY[1]));
+    const sx = M.edfn.x + M.edfn.w / 2, sy = M.edfn.cy + 64;
+    fx = lerp(sx, M.bUp.cx, p); fy = qb(sy, sy - 40, M.bUp.cy, p);
+    fs = lerp(0.8 + 0.2 * pop, 0.55, E.inCubic(p)); fo = E.outCubic(seg(t, CHIP2, CHIP2 + 0.15)) * (1 - seg(t, CHIP_FLY[1] - 0.12, CHIP_FLY[1] + 0.08));
+  }
+  show(fc, fo, `translate(${f2(fx - fw / 2)}px, ${f2(fy - fh / 2)}px) scale(${f4(fs)})`);
+
+  /* 형식 확인 */
+  show($('#vc'), fade(t, VC[0], VC[1], VC[2], VC[3]), `translateY(${f2((1 - E.outCubic(seg(t, VC[0], VC[1] + 0.1))) * 18)}px) scale(${f4(0.97 + 0.03 * E.outCubic(seg(t, VC[0], VC[1] + 0.1)))})`);
+  if (t > VC[0] - 0.1 && t < VC[3] + 0.1) {
+    $$('#vc .vrow').forEach((r, i) => {
+      const c = CHECKS[i], a = c - 0.35;
+      show(r, E.outCubic(seg(t, a - 0.05, a + 0.15)));
+      const sp = $('.spin', r), ok = $('.ok', r);
+      sp.style.transform = `rotate(${f2(t * 540)}deg)`; sp.style.opacity = f4(1 - seg(t, c, c + 0.12));
+      if (!ok.firstChild) ok.innerHTML = CHECKW;
+      show(ok, seg(t, c, c + 0.12), `scale(${f4(0.5 + 0.5 * E.outBack(seg(t, c, c + 0.3)))})`);
+      $('b', r).style.color = t >= c ? '#1d1d1f' : '#9a9a9a';
+    });
+    $('#vcT1').style.opacity = f4(1 - seg(t, VC_DONE, VC_DONE + 0.2)); $('#vcT2').style.opacity = f4(seg(t, VC_DONE, VC_DONE + 0.2));
+    $('#vcT2').style.color = '#1a7f37';
+    show($('.vft'), E.outCubic(seg(t, VC_FT, VC_FT + 0.3)));
+  }
+
+  /* 커서 */
+  const cOn = Math.max(fade(t, 5.0, 5.25, 13.05, 13.35), fade(t, 15.75, 16.0, 16.6, 16.85), fade(t, 20.6, 20.85, 21.85, 22.1));
+  const [kx, ky] = cursorAt(t);
+  show($('#cur'), cOn, `translate(${f2(kx - 3)}px, ${f2(ky - 3)}px) scale(${f4(1 - 0.12 * Math.max(...CLICKS.map(c => bump(t, c - 0.02, 0.2))))})`);
+  const ck = CLICKS.find(c => t >= c && t <= c + 0.45);
+  if (ck !== undefined && cOn > 0.5) { const p = seg(t, ck, ck + 0.45); show($('#ring'), (1 - p) * 0.9, `translate(${f2(kx)}px, ${f2(ky)}px) scale(${f4(0.35 + 0.85 * E.outCubic(p))})`); }
+  else show($('#ring'), 0);
+
+  /* 결과: 두 경로 → 같은 md */
+  const cvo = 1 - E.inOutCubic(seg(t, CV_OUT[0], CV_OUT[1]));
+  show($('#cv'), t > 26.6 ? cvo : 0);
+  if (t > 26.6 && t < CV_OUT[1] + 0.05) {
+    show($('#s1'), E.outCubic(seg(t, 26.8, 27.25)), `translateX(${f2((1 - E.outCubic(seg(t, 26.8, 27.3))) * -24)}px)`);
+    show($('#s2'), E.outCubic(seg(t, 27.0, 27.45)), `translateX(${f2((1 - E.outCubic(seg(t, 27.0, 27.5))) * -24)}px)`);
+    ['#cp1', '#cp2'].forEach((id, i) => {
+      const p = $(id), L = p.getTotalLength(), q = E.inOutCubic(seg(t, 27.4 + i * 0.12, 28.0 + i * 0.12));
+      p.style.strokeDasharray = `${f2(L)}`; p.style.strokeDashoffset = f2(L * (1 - q)); p.style.opacity = q > 0 ? '1' : '0';
+    });
+    const gp = E.inOutCubic(seg(t, 27.75, 28.55));
+    show($('#g1'), seg(t, 27.75, 27.95) * (1 - seg(t, 28.55, 28.85)), `translate(${f2((1 - gp) * -150)}px, ${f2((1 - gp) * -70)}px) scale(${f4(lerp(0.6, 1, gp))})`);
+    show($('#g2'), seg(t, 27.87, 28.07) * (1 - seg(t, 28.55, 28.85)), `translate(${f2((1 - gp) * -150)}px, ${f2((1 - gp) * 90)}px) scale(${f4(lerp(0.6, 1, gp))})`);
+    $('#g1').style.transformOrigin = $('#g2').style.transformOrigin = '0 50%';
+    show($('#doc'), E.outCubic(seg(t, 28.35, 28.75)));
+    const sm = seg(t, 28.85, 29.2);
+    show($('#same'), E.outCubic(sm), `scale(${f4(0.7 + 0.3 * E.outBack(sm))})`);
+    $$('#flow > *').forEach((el, i) => { const a = 29.55 + i * 0.16; show(el, E.outCubic(seg(t, a, a + 0.3)), `translateX(${f2((1 - E.outCubic(seg(t, a, a + 0.35))) * -10)}px)`); });
+  }
+
+  /* ③ Jev 정규화 */
+  const nzi = E.outCubic(seg(t, NZ_IN, NZ_IN + 0.5)), nzo = E.inOutCubic(seg(t, NZ_OUT[0], NZ_OUT[1]));
+  show($('#nz'), nzi * (1 - nzo), `translateY(${f2((1 - nzi) * 30)}px) scale(${f4(1 - 0.03 * nzo)})`);
+  if (t > NZ_IN - 0.05 && t < NZ_OUT[1] + 0.05) {
+    NZ.forEach((r, i) => {
+      const a = RAW0 + i * RAWD, q = r.$;
+      show(r.el, E.outCubic(seg(t, a, a + 0.3)), `translateY(${f2((1 - E.outCubic(seg(t, a, a + 0.35))) * 10)}px)`);
+      const m = r.keep ? MAP0 + 9 * MAPD + 0.15 : MAP0 + i * MAPD;
+      const scan = bump(t, m - 0.12, 0.42);
+      q.raw.style.boxShadow = `inset 0 0 0 ${f2(1 + scan)}px ${scan > 0 ? `rgb(74 163 255 / ${f4(0.25 + 0.6 * scan)})` : 'rgb(255 255 255 / 0.08)'}`;
+      if (q.b) q.b.style.background = `rgb(10 132 255 / ${f4(0.42 * E.outCubic(seg(t, m - 0.1, m + 0.2)))})`;
+      if (r.keep) { show(q.keep, E.outCubic(seg(t, m, m + 0.35)), `translateX(${f2((1 - E.outCubic(seg(t, m, m + 0.4))) * -12)}px)`); return; }
+      const ap = E.outCubic(seg(t, m + 0.02, m + 0.3));
+      q.ar.style.transformOrigin = '0 50%';
+      show(q.ar, ap, `scaleX(${f4(ap)})`);
+      const sp = E.outCubic(seg(t, m + 0.12, m + 0.45));
+      show(q.sd, sp, `translateX(${f2((1 - sp) * -14)}px)`);
+      q.sd.style.color = mix(hex('#4aa3ff'), hex('#ffffff'), seg(t, m + 0.3, m + 0.9));
+      show(q.id, E.outCubic(seg(t, m + 0.22, m + 0.42)), `scale(${f4(0.7 + 0.3 * E.outBack(seg(t, m + 0.22, m + 0.52)))})`);
+      show(q.kd, E.outCubic(seg(t, m + 0.32, m + 0.6)));
+    });
+    const gp = E.inOutCubic(seg(t, RAW0 + 3 * RAWD + 0.1, RAW0 + 7 * RAWD + 0.3));
+    show($('#nzgrp'), gp > 0 ? 1 : 0, `scaleY(${f4(gp)})`);
+    const sm = seg(t, SUM, SUM + 0.4);
+    show($('#nzsum'), E.outCubic(sm), `translateY(${f2((1 - E.outCubic(sm)) * 12)}px)`);
+  }
+
+  /* 마무리 */
+  const oin = (el, a, dy = 22) => show(el, E.outCubic(seg(t, a, a + 0.55)), `translateY(${f2((1 - E.outCubic(seg(t, a, a + 0.7))) * dy)}px)`);
+  show($('#outro'), t > OUTRO - 0.05 ? 1 : 0);
+  if (t > OUTRO - 0.05) {
+    oin($('#oT'), OUTRO); oin($('#oS'), OUTRO + 0.45);
+    $$('.o-chip').forEach((c, i) => oin(c, OUTRO + 0.85 + i * 0.22, 16));
+  }
+}
+
+async function loadImages() {
+  document.querySelectorAll('img.knight').forEach(im => { im.src = 'knight-white.png'; });
+  await Promise.all([...document.images].map(im => im.decode().catch(() => {})));
+}
+const params = new URLSearchParams(location.search);
+const capture = params.has('capture');
+const embed = params.has('embed');
+window.__TOTAL = T.TOTAL;
+window.__render = t => render(t);
+window.__ready = (async () => {
+  await Promise.all([
+    '500 15px "Pretendard Variable"',
+    '700 20px "Pretendard Variable"',
+    '800 34px "Pretendard Variable"',
+    '400 14px Menlo',
+    '700 14px Menlo',
+  ].map(f => document.fonts.load(f).catch(() => {})));
+  await document.fonts.ready.catch(() => {});
+  await loadImages();
+  measure();
+  render(params.has('t') ? Number(params.get('t')) : 0);
+  return true;
+})();
+if (!capture) {
+  document.body.classList.add('preview');
+  const stage = $('#stage');
+  const fit = () => {
+    const s = Math.min(innerWidth / 1920, innerHeight / 1080);
+    if (s > 0) stage.style.transform = `translate(-50%, -50%) scale(${s})`;
+  };
+  fit(); addEventListener('resize', () => { fit(); if (M.bDown) measure(); });
+  window.__ready.then(() => {
+    if (embed || params.has('t')) {
+      render(params.has('t') ? Number(params.get('t')) : 0);
+      return;
+    }
+    const start = performance.now();
+    const loop = now => { render(((now - start) / 1000) % T.TOTAL); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  });
+}
+</script>
+</body>
+</html>

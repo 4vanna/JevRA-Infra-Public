@@ -1,0 +1,205 @@
+name: RDS PostgreSQL check
+
+on:
+  workflow_dispatch:   # Actions 탭에서 버튼으로만 실행
+    inputs:
+      sql:
+        description: "실행할 읽기 전용 SQL (비워 두면 scripts/rds-check.sql 기본 점검 실행)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  id-token: write      # AWS 키 대신 GitHub OIDC로 역할을 맡는다
+  contents: read
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'ap-northeast-2' }}
+  EKS_CLUSTER: ${{ vars.EKS_CLUSTER }}
+  K8S_NAMESPACE: ${{ vars.K8S_NAMESPACE }}
+  POSTGRES_IMAGE: postgres:16-alpine
+
+jobs:
+  check:
+    runs-on:
+      group: ${{ vars.DEPLOY_RUNNER_GROUP || 'self-hosted' }}
+      labels: macOS
+    timeout-minutes: 10
+    steps:
+      - name: Require main branch for AWS OIDC
+        if: github.ref_name != 'main'
+        run: |
+          {
+            echo "## ⚠️ main 브랜치에서 실행해 주세요"
+            echo ""
+            echo "AWS OIDC 배포 역할은 **\`main\` 브랜치**에서만 허용됩니다. (현재 브랜치: \`${{ github.ref_name }}\`)"
+            echo ""
+            echo "1. **Run workflow** 클릭"
+            echo "2. **Use workflow from** 드롭다운을 **\`Branch: main\`** 으로 변경"
+            echo "3. SQL 입력 후 실행"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::AWS OIDC requires Branch: main (currently '${{ github.ref_name }}'). Select 'main' in 'Use workflow from'."
+          exit 1
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure job environment
+        run: |
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+          # 실행마다 다른 이름을 써서 다른 실행과 겹치지 않게 한다.
+          echo "CHECK_NAME=rds-check-${{ github.run_id }}" >> "$GITHUB_ENV"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-rds-check-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - run: aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$AWS_REGION" --kubeconfig "$KUBECONFIG"
+
+      # 막히면 무엇이 막혔는지 보이도록 필요한 권한을 먼저 출력한다.
+      - name: Show permissions
+        run: |
+          for check in "create configmaps" "create jobs.batch" "get pods/log" "delete jobs.batch" "delete configmaps"; do
+            printf '%-22s %s\n' "$check" "$(kubectl -n "$K8S_NAMESPACE" auth can-i $check 2>&1 || true)"
+          done
+
+      # 로컬에서 프라이빗 RDS에 직접 붙거나 Pod에 kubectl exec 할 수 없어,
+      # backend와 같은 rds-credentials Secret을 마운트한 일회용 Job에서 읽기 전용 psql을 실행한다.
+      - name: Run read-only SQL check
+        env:
+          CUSTOM_SQL: ${{ github.event.inputs.sql }}
+        run: |
+          set -euo pipefail
+          QUERY_FILE="$RUNNER_TEMP/query.sql"
+          RESULT_FILE="$RUNNER_TEMP/rds-result.txt"
+          if [ -n "${CUSTOM_SQL//[[:space:]]/}" ]; then
+            printf '%s\n' "$CUSTOM_SQL" > "$QUERY_FILE"
+            QUERY_MODE="custom"
+            echo "Running custom read-only SQL from workflow input."
+          else
+            cp scripts/rds-check.sql "$QUERY_FILE"
+            QUERY_MODE="default"
+            echo "Running default scripts/rds-check.sql."
+          fi
+
+          kubectl -n "$K8S_NAMESPACE" create configmap "$CHECK_NAME" \
+            --from-file=query.sql="$QUERY_FILE"
+
+          cat <<YAML | kubectl -n "$K8S_NAMESPACE" apply -f -
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: $CHECK_NAME
+            labels:
+              app: rds-check
+          spec:
+            backoffLimit: 0
+            ttlSecondsAfterFinished: 600
+            template:
+              metadata:
+                labels:
+                  app: rds-check
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: psql
+                    image: $POSTGRES_IMAGE
+                    command: ["sh", "-eu", "-c"]
+                    args:
+                      - |
+                        url="\${SPRING_DATASOURCE_URL#jdbc:postgresql://}"
+                        hostport="\${url%%/*}"
+                        db_and_q="\${url#*/}"
+                        PGDATABASE="\${db_and_q%%\?*}"
+                        PGHOST="\${hostport%%:*}"
+                        case "\$hostport" in
+                          *:*) PGPORT="\${hostport#*:}" ;;
+                          *)   PGPORT=5432 ;;
+                        esac
+                        export PGHOST PGPORT PGDATABASE
+                        export PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=30000"
+                        psql -v ON_ERROR_STOP=1 -P pager=off -f /check/query.sql
+                    env:
+                      - name: SPRING_DATASOURCE_URL
+                        valueFrom:
+                          secretKeyRef:
+                            name: rds-credentials
+                            key: SPRING_DATASOURCE_URL
+                      - name: PGUSER
+                        valueFrom:
+                          secretKeyRef:
+                            name: rds-credentials
+                            key: PGUSER
+                      - name: PGPASSWORD
+                        valueFrom:
+                          secretKeyRef:
+                            name: rds-credentials
+                            key: PGPASSWORD
+                    resources:
+                      requests:
+                        cpu: 100m
+                        memory: 128Mi
+                      limits:
+                        memory: 256Mi
+                    volumeMounts:
+                      - name: check
+                        mountPath: /check
+                volumes:
+                  - name: check
+                    configMap:
+                      name: $CHECK_NAME
+          YAML
+
+          status=0
+          kubectl -n "$K8S_NAMESPACE" wait --for=condition=complete "job/$CHECK_NAME" --timeout=180s || status=$?
+          kubectl -n "$K8S_NAMESPACE" logs "job/$CHECK_NAME" > "$RESULT_FILE" 2>&1 || true
+
+          echo "----- RDS 조회 결과 -----"
+          cat "$RESULT_FILE"
+
+          {
+            if [ "$status" -eq 0 ]; then
+              echo "## ✅ RDS PostgreSQL 조회 결과"
+            else
+              echo "## ❌ RDS PostgreSQL 조회 실패"
+            fi
+            echo ""
+            if [ "$QUERY_MODE" = "custom" ]; then
+              echo "**실행 SQL**"
+              echo '````sql'
+              cat "$QUERY_FILE"
+              echo '````'
+            else
+              echo "**실행 SQL**: 기본 점검 (\`scripts/rds-check.sql\`)"
+            fi
+            echo ""
+            echo "**출력**"
+            echo '````text'
+            RESULT_BYTES=$(wc -c < "$RESULT_FILE" | tr -d ' ')
+            if [ "$RESULT_BYTES" -gt 500000 ]; then
+              head -c 500000 "$RESULT_FILE"
+              echo ""
+              echo "... (출력이 500KB를 초과하여 일부 생략됨 — 전체 내용은 check > Run read-only SQL check 로그 참고)"
+            elif [ "$RESULT_BYTES" -eq 0 ]; then
+              echo "(출력 없음)"
+            else
+              cat "$RESULT_FILE"
+            fi
+            echo '````'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$status" -ne 0 ]; then
+            kubectl -n "$K8S_NAMESPACE" describe "job/$CHECK_NAME" || true
+            kubectl -n "$K8S_NAMESPACE" get pods -l "job-name=$CHECK_NAME" -o wide || true
+            exit "$status"
+          fi
+
+      - name: Clean up
+        if: always()
+        run: |
+          kubectl -n "$K8S_NAMESPACE" delete job "$CHECK_NAME" --ignore-not-found --wait=false || true
+          kubectl -n "$K8S_NAMESPACE" delete configmap "$CHECK_NAME" --ignore-not-found || true
+          rm -f -- "${KUBECONFIG:-}"
